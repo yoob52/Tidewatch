@@ -7,7 +7,7 @@
 3. **Agent 怎么干活**：[Agent 适配层](03-agent/agent-adapter.md) → [自定义 Provider](03-agent/providers.md) → [执行与隔离](03-agent/execution.md) → [Prompt 与上下文](03-agent/prompt-context.md) → [Agent 管理（参考 T3 Code）](03-agent/agent-management.md)
 4. **系统怎么搭**：[系统架构](04-architecture/overview.md) → [数据模型](04-architecture/data-model.md) → [安全与存储](04-architecture/security-storage.md) → [本地接口与轻量协作](04-architecture/local-api.md)
 5. **长什么样**：[界面设计](05-ui/ui-design.md)
-6. **怎么推进**：[路线图](06-roadmap/roadmap.md) → [待决问题](06-roadmap/open-questions.md)
+6. **怎么推进**：[路线图](06-roadmap/roadmap.md) → [统一工作台 UI/UX 路线图](06-roadmap/ui-ux-unified-roadmap.md) → [待决问题](06-roadmap/open-questions.md)
 
 ## 目录结构
 
@@ -39,6 +39,7 @@ docs/
 │   └── ui-design.md             # 界面与交互
 ├── 06-roadmap/
 │   ├── roadmap.md               # 里程碑
+│   ├── ui-ux-unified-roadmap.md # 统一工作台 UI/UX 差距分析与演进路线图
 │   └── open-questions.md        # 待决问题
 └── adr/                         # 架构决策记录
     ├── 0001-desktop-shell-tauri.md
