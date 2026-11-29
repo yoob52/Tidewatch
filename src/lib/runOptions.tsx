@@ -46,8 +46,9 @@ export function RunOptionsFields({ config, providers, value, onChange, pickAgent
   return (
     <div>
       {pickAgent ? (
+        <>
         <div className="form-grid">
-          <Field label="Agent" hint={tr('只用于这次运行，不改工单的默认设置。')}>
+          <Field label="Agent">
             <select className="input" aria-label="Agent" value={value.agent ?? ''}
               onChange={(e) => onChange({ ...value, agent: e.target.value || undefined, provider_id: undefined, runtime: { ...value.runtime, reasoning_effort: undefined } })}>
               <option value="">{tr('跟随默认（{0}）', agentName(config.agent))}</option>
@@ -60,11 +61,14 @@ export function RunOptionsFields({ config, providers, value, onChange, pickAgent
               <option value="">{tr('跟随默认（{0}）', providers.find((p) => p.id === config.provider_id)?.name ?? tr('本机登录态'))}</option>
               {providers.filter((p) => providerFits(p, agent)).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-            {provider && !providerFits(provider, agent) && (
-              <p className="dim" role="alert">{tr('这个 Provider 不支持 {0}，请换一个。', agentName(agent))}</p>
-            )}
           </Field>
         </div>
+        {provider && !providerFits(provider, agent) ? (
+          <p className="dim" role="alert">{tr('这个 Provider 不支持 {0}，请换一个。', agentName(agent))}</p>
+        ) : (
+          <p className="dim">{tr('只用于这次运行，不改工单的默认设置。')}</p>
+        )}
+        </>
       ) : (
         <div className="row" style={{ margin: '10px 0' }}><AgentTag agent={config.agent} /></div>
       )}
