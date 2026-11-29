@@ -141,6 +141,8 @@ struct SystemInfo {
 
 #[tauri::command(async)]
 fn system_info(state: State) -> CmdResult<SystemInfo> {
+    // 先跑 git 再拿数据库锁：主线程上的命令（如 ticket_get）不用等 git 退出
+    let git_version = git::version();
     let conn = lock(state.engine.db());
     Ok(SystemInfo {
         version: env!("CARGO_PKG_VERSION"),
@@ -148,7 +150,7 @@ fn system_info(state: State) -> CmdResult<SystemInfo> {
         db_path: state.data_dir.join("tidewatch.db").display().to_string(),
         schema_version: db::schema_version(&conn).map_err(err)?,
         sqlite_version: db::sqlite_version(&conn).map_err(err)?,
-        git_version: git::version(),
+        git_version,
         long_paths_hint: git::long_paths_hint(),
         os: std::env::consts::OS,
         secret_store: state.engine.secrets().describe(),
