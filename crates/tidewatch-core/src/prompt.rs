@@ -786,6 +786,7 @@ mod tests {
             default_provider_id: None,
             created_at: String::new(),
             updated_at: String::new(),
+            active_worktrees: 0,
         }
     }
 

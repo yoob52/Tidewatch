@@ -12,7 +12,8 @@ use tidewatch_core::backup;
 use tidewatch_core::db::{self, lock};
 use tidewatch_core::engine::{
     CodeReviewOptions, DevelopmentTaskPlan, Engine, EngineConfig, EngineEvent, Finalized, PrInput,
-    RejectInput, RunOverrides, RunPlan, StartOptions, TaskDiff, TicketRunConfig, TicketRunOptions,
+    RejectInput, RunOverrides, RunPlan, SchedulerStatus, StartOptions, TaskDiff, TicketRunConfig,
+    TicketRunOptions,
 };
 use tidewatch_core::git;
 use tidewatch_core::prompt;
@@ -1271,6 +1272,22 @@ fn run_can_steer(state: State, id: String) -> bool {
     state.engine.can_steer(&id)
 }
 
+/// 并发舞台的"暂停流"：排队的运行不再开始，已在跑的照常跑完。
+#[tauri::command]
+fn scheduler_pause(state: State) -> CmdResult<SchedulerStatus> {
+    state.engine.pause_scheduler().map_err(err)
+}
+
+#[tauri::command]
+fn scheduler_resume(state: State) -> CmdResult<SchedulerStatus> {
+    state.engine.resume_scheduler().map_err(err)
+}
+
+#[tauri::command]
+fn scheduler_status(state: State) -> CmdResult<SchedulerStatus> {
+    state.engine.scheduler_status().map_err(err)
+}
+
 #[tauri::command]
 fn skills_installed() -> CmdResult<Vec<skills::InstalledSkill>> {
     skills::list_installed().map_err(err)
@@ -1706,6 +1723,9 @@ pub fn run() {
             run_stop,
             run_followup,
             run_can_steer,
+            scheduler_pause,
+            scheduler_resume,
+            scheduler_status,
             skills_installed,
             skills_market,
             skills_preview,

@@ -214,6 +214,8 @@ export interface Project extends Omit<ProjectInput, 'default_branch'> {
   default_branch: string;
   created_at: string;
   updated_at: string;
+  /** 这个仓库下现在还留着 worktree 的子任务数（左侧项目列表的 `2 wt` 角标）。只读，保存项目时不用传。 */
+  active_worktrees: number;
 }
 
 export interface Pricing {
@@ -380,6 +382,44 @@ export interface TaskInput {
   depends_on: string[];
   /** depends_on 里只等接口文档的那些。 */
   api_doc_deps?: string[];
+  /**
+   * 子任务级护栏覆盖（下面三项同理）：null / 不传 跟随全局设置，0 这个子任务不限，正数为它自己的上限。
+   * 单轮运行的花费上限（美元），覆盖 `Settings.budget_usd_per_run`。
+   */
+  budget_usd_override?: number | null;
+  /** 单轮运行的 Token 上限（输入 + 输出），覆盖 `Settings.budget_tokens_per_run`。 */
+  budget_tokens_override?: number | null;
+  /** 连续多少分钟没输出算卡住，覆盖 `Settings.stuck_minutes`。 */
+  stuck_minutes_override?: number | null;
+}
+
+/** 子任务实际生效的护栏（并发舞台卡片上的「预算上限 $3.00」、Guard 空闲阈值）。 */
+export interface EffectiveGuard {
+  /** 0 不限。 */
+  budget_usd: number;
+  /** 0 不限。 */
+  budget_tokens: number;
+  /** 0 不检测。 */
+  stuck_minutes: number;
+  stuck_action: Settings['stuck_action'];
+  /** 哪些项来自子任务自己的覆盖。 */
+  overridden: { budget_usd: boolean; budget_tokens: boolean; stuck_minutes: boolean };
+}
+
+/** 和引擎同样的规则算出子任务实际生效的护栏：有覆盖用覆盖，否则用全局设置。 */
+export function effectiveGuard(task: TaskInput, settings: Settings): EffectiveGuard {
+  const pick = (v: number | null | undefined, global: number) => (v ?? null) === null ? global : (v as number);
+  return {
+    budget_usd: pick(task.budget_usd_override, settings.budget_usd_per_run),
+    budget_tokens: pick(task.budget_tokens_override, settings.budget_tokens_per_run),
+    stuck_minutes: pick(task.stuck_minutes_override, settings.stuck_minutes),
+    stuck_action: settings.stuck_action,
+    overridden: {
+      budget_usd: task.budget_usd_override != null,
+      budget_tokens: task.budget_tokens_override != null,
+      stuck_minutes: task.stuck_minutes_override != null,
+    },
+  };
 }
 
 export interface Task extends TaskInput {
@@ -523,6 +563,23 @@ export interface StartOptions {
   fresh_session?: boolean;
   prompt_override?: string | null;
   command_id?: string | null;
+  /**
+   * 强制提前启动：不等依赖的子任务完成，「等依赖」（blocked）的子任务也能开始。
+   * 工单时间线会记一条 `task_force_started`（带没满足的那个依赖）。full_auto 仍要先让用户确认。
+   */
+  ignore_deps?: boolean;
+}
+
+/** 调度流状态（并发舞台右上角的「暂停流」）。暂停只在内存里，应用重启后自动恢复派发。 */
+export interface SchedulerStatus {
+  paused: boolean;
+  /** 暂停时间（RFC 3339）；没暂停时为 null。 */
+  paused_at: string | null;
+  /** 正在跑的运行数（不含 Agent 委派出去的）。 */
+  running: number;
+  /** 排队中的运行数。 */
+  queued: number;
+  max_concurrency: number;
 }
 
 export interface RunOverrides {
@@ -821,6 +878,8 @@ export type EngineEvent =
   | { type: 'review_finished'; ticket_id: string; ticket_key: string; ticket_title: string; issues: number; blockers: number; error: string | null }
   | { type: 'proposal_ready'; ticket_id: string; ticket_key: string; ticket_title: string; kind: 'split' | 'impact'; error: string | null }
   | { type: 'question_asked'; question_id: string; ticket_id: string; ticket_key: string; body: string }
+  /** 调度流暂停 / 恢复了（任何入口触发都会推，包括本地 REST）。 */
+  | { type: 'scheduler'; paused: boolean; paused_at: string | null }
   | { type: 'api_doc_ready'; ticket_key: string; task_title: string; path: string; unblocked: number };
 
 export const api = {
@@ -964,6 +1023,15 @@ export const api = {
   runFollowup: (id: string, text: string, mode: FollowupMode) =>
     invoke<FollowupResult>('run_followup', { id, text, mode }),
   runCanSteer: (id: string) => invoke<boolean>('run_can_steer', { id }),
+
+  /**
+   * 暂停调度流：排队中的运行不再开始（Agent 委派出去的除外），已在跑的照常跑完；
+   * 依赖满足后自动入队的子任务也只入队，恢复后再开始。重复调用不改最初的暂停时间。
+   */
+  schedulerPause: () => invoke<SchedulerStatus>('scheduler_pause'),
+  /** 恢复调度流，立刻按并发上限派发排队的运行。 */
+  schedulerResume: () => invoke<SchedulerStatus>('scheduler_resume'),
+  schedulerStatus: () => invoke<SchedulerStatus>('scheduler_status'),
 
   skillsInstalled: () => invoke<InstalledSkill[]>('skills_installed'),
   skillsMarket: (query: string) => invoke<MarketSkill[]>('skills_market', { query }),

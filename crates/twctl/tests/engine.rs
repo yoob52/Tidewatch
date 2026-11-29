@@ -2431,3 +2431,155 @@ fn smart_analysis_prefills_the_draft_without_creating_anything() {
     let tmp = f._dir.path().join("data/tmp");
     assert!(!tmp.exists() || std::fs::read_dir(&tmp).unwrap().next().is_none());
 }
+
+#[test]
+fn scheduler_pause_keeps_queued_runs_waiting_until_resume() {
+    let f = fixture(2, None);
+    let (_, a) = f.bug("A", "x [mock:steps=2] [mock:delay=200]", "low");
+    let (_, b) = f.bug("B", "x", "low");
+    let ra = f.engine.start_task(&a, StartOptions::default()).unwrap();
+    f.wait_run(&ra.id, "A 开始运行", |r| r.status != "queued");
+
+    let st = f.engine.pause_scheduler().unwrap();
+    assert!(st.paused && st.paused_at.is_some());
+    let again = f.engine.pause_scheduler().unwrap();
+    assert_eq!(again.paused_at, st.paused_at, "重复暂停不改暂停时间");
+    f.wait_for("暂停事件", || {
+        f.events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, EngineEvent::Scheduler { paused: true, .. }))
+    });
+
+    let rb = f.engine.start_task(&b, StartOptions::default()).unwrap();
+    f.wait_run(&ra.id, "已在跑的 A 照常跑完", |r| {
+        r.status == "succeeded"
+    });
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(f.run(&rb.id).status, "queued", "暂停期间不派发");
+    assert_eq!(f.engine.scheduler_status().unwrap().queued, 1);
+
+    let st = f.engine.resume_scheduler().unwrap();
+    assert!(!st.paused && st.paused_at.is_none());
+    f.wait_run(&rb.id, "恢复后 B 跑完", |r| r.status == "succeeded");
+}
+
+#[test]
+fn ignore_deps_force_starts_a_blocked_task() {
+    let f = fixture(2, None);
+    let (ticket, first) = f.bug("依赖", "x", "medium");
+    let second = tasks::create(
+        &mut lock(f.db()),
+        tasks::TaskInput {
+            ticket_id: ticket.clone(),
+            kind: "bug".into(),
+            project_id: f.project_id.clone(),
+            title: "后续".into(),
+            spec_md: "x".into(),
+            depends_on: vec![first.clone()],
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    assert_eq!(f.task(&second).status, "blocked");
+    assert!(f
+        .engine
+        .start_task(&second, StartOptions::default())
+        .is_err());
+
+    let run = f
+        .engine
+        .start_task(
+            &second,
+            StartOptions {
+                ignore_deps: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let run = f.wait_done(&run.id);
+    assert_eq!(run.status, "succeeded", "{:?}", run.error);
+    assert_eq!(f.task(&first).status, "pending", "依赖本身不受影响");
+    let timeline = tickets::timeline(&lock(f.db()), &ticket).unwrap();
+    let ev = timeline
+        .iter()
+        .find(|e| e.kind == "task_force_started")
+        .expect("强制启动记进时间线");
+    assert_eq!(ev.payload["unmet_dependency"]["task_id"], first);
+}
+
+#[test]
+fn task_budget_override_beats_global_settings() {
+    let f = fixture(2, None);
+    // 全局不限，这个子任务自己限到 1 个 Token
+    let (_, task) = f.bug("超预算", "x [mock:steps=2] [mock:delay=30]", "medium");
+    {
+        let conn = lock(f.db());
+        let t = tasks::get(&conn, &task).unwrap();
+        tasks::update(
+            &conn,
+            &task,
+            tasks::TaskInput {
+                ticket_id: t.ticket_id.clone(),
+                kind: t.kind.clone(),
+                project_id: t.project_id.clone(),
+                title: t.title.clone(),
+                spec_md: t.spec_md.clone(),
+                acceptance_criteria: t.acceptance_criteria.clone(),
+                budget_tokens_override: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(f.task(&task).budget_tokens_override, Some(1));
+    let r = f.engine.start_task(&task, StartOptions::default()).unwrap();
+    let r = f.wait_done(&r.id);
+    assert_eq!(r.status, "failed");
+
+    // 全局限到 1，子任务覆盖为 0（不限）
+    {
+        let conn = lock(f.db());
+        let mut st = settings::get(&conn).unwrap();
+        st.budget_tokens_per_run = 1;
+        settings::save(&conn, &st).unwrap();
+    }
+    let (_, free) = f.bug("不限", "x [mock:steps=1] [mock:delay=30]", "medium");
+    {
+        let conn = lock(f.db());
+        conn.execute(
+            "UPDATE task SET budget_tokens_override = 0 WHERE id = ?1",
+            [&free],
+        )
+        .unwrap();
+    }
+    let r = f.engine.start_task(&free, StartOptions::default()).unwrap();
+    let r = f.wait_done(&r.id);
+    assert_eq!(r.status, "succeeded", "{:?}", r.error);
+}
+
+#[test]
+fn project_list_counts_active_worktrees() {
+    let f = fixture(2, None);
+    let count = || {
+        projects::get(&lock(f.db()), &f.project_id)
+            .unwrap()
+            .active_worktrees
+    };
+    assert_eq!(count(), 0);
+    let (_, a) = f.bug("A", "x", "low");
+    let (_, b) = f.bug("B", "x", "low");
+    for t in [&a, &b] {
+        let r = f.engine.start_task(t, StartOptions::default()).unwrap();
+        f.wait_done(&r.id);
+    }
+    let with_wt = [&a, &b]
+        .iter()
+        .filter(|t| f.task(t).worktree_path.is_some())
+        .count() as u32;
+    assert_eq!(count(), with_wt);
+    let listed = projects::list(&lock(f.db())).unwrap();
+    assert_eq!(listed[0].active_worktrees, with_wt);
+}

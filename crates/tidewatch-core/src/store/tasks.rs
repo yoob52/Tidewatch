@@ -36,6 +36,15 @@ pub struct Task {
     /// 多 Agent 同题对比的候选：被对比的那个子任务的 id。
     #[serde(default)]
     pub compare_of: Option<String>,
+    /// 这个子任务单轮运行的花费上限（美元）。`None` 跟随全局设置，0 不限。
+    #[serde(default)]
+    pub budget_usd_override: Option<f64>,
+    /// 这个子任务单轮运行的 Token 上限（输入 + 输出）。`None` 跟随全局设置，0 不限。
+    #[serde(default)]
+    pub budget_tokens_override: Option<u64>,
+    /// Agent 连续多少分钟没输出算卡住。`None` 跟随全局设置，0 不检测。
+    #[serde(default)]
+    pub stuck_minutes_override: Option<u32>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -68,9 +77,30 @@ pub struct TaskInput {
     pub permission_profile: Option<String>,
     pub depends_on: Vec<String>,
     pub api_doc_deps: Vec<String>,
+    /// 子任务级护栏覆盖，含义同 [`Task`] 上的同名字段。
+    pub budget_usd_override: Option<f64>,
+    pub budget_tokens_override: Option<u64>,
+    pub stuck_minutes_override: Option<u32>,
 }
 
-const COLS: &str = "id, ticket_id, kind, project_id, title, spec_md, acceptance_criteria_json, status, agent, provider_id, model, permission_profile, branch, worktree_path, base_commit, merged_commit, created_at, updated_at, pushed_commit, pr_url, compare_of";
+impl Task {
+    /// 这个子任务实际生效的护栏：有覆盖用覆盖，否则用全局设置。
+    pub fn guard_settings(&self, st: &super::settings::Settings) -> super::settings::Settings {
+        let mut st = st.clone();
+        if let Some(v) = self.budget_usd_override {
+            st.budget_usd_per_run = v;
+        }
+        if let Some(v) = self.budget_tokens_override {
+            st.budget_tokens_per_run = v;
+        }
+        if let Some(v) = self.stuck_minutes_override {
+            st.stuck_minutes = v;
+        }
+        st
+    }
+}
+
+const COLS: &str = "id, ticket_id, kind, project_id, title, spec_md, acceptance_criteria_json, status, agent, provider_id, model, permission_profile, branch, worktree_path, base_commit, merged_commit, created_at, updated_at, pushed_commit, pr_url, compare_of, budget_usd_override, budget_tokens_override, stuck_minutes_override";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
     Ok(Task {
@@ -97,6 +127,9 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
         pushed_commit: r.get(18)?,
         pr_url: r.get(19)?,
         compare_of: r.get(20)?,
+        budget_usd_override: r.get(21)?,
+        budget_tokens_override: r.get::<_, Option<i64>>(22)?.map(|v| v.max(0) as u64),
+        stuck_minutes_override: r.get(23)?,
     })
 }
 
@@ -132,6 +165,12 @@ fn check(conn: &Connection, input: &TaskInput) -> Result<()> {
     if let Some(p) = clean(input.provider_id.clone()) {
         super::providers::get(conn, &p)?;
     }
+    if input
+        .budget_usd_override
+        .is_some_and(|v| !(v >= 0.0 && v.is_finite()))
+    {
+        return Err(Error::invalid("子任务的花费上限要是不小于 0 的数。"));
+    }
     Ok(())
 }
 
@@ -154,8 +193,9 @@ pub fn create(conn: &mut Connection, input: TaskInput) -> Result<Task> {
     let now = crate::util::now();
     tx.execute(
         "INSERT INTO task (id, ticket_id, kind, project_id, title, spec_md, acceptance_criteria_json, status,
-         agent, provider_id, model, permission_profile, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10, ?11, ?12, ?12)",
+         agent, provider_id, model, permission_profile, created_at, updated_at,
+         budget_usd_override, budget_tokens_override, stuck_minutes_override)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14, ?15)",
         rusqlite::params![
             id,
             ticket.id,
@@ -168,7 +208,10 @@ pub fn create(conn: &mut Connection, input: TaskInput) -> Result<Task> {
             clean(input.provider_id),
             clean(input.model),
             clean(input.permission_profile),
-            now
+            now,
+            input.budget_usd_override,
+            input.budget_tokens_override.map(|v| v.min(i64::MAX as u64) as i64),
+            input.stuck_minutes_override
         ],
     )?;
     for d in &input.depends_on {
@@ -219,8 +262,9 @@ pub fn add_candidates(
         let id = crate::util::new_id();
         tx.execute(
             "INSERT INTO task (id, ticket_id, kind, project_id, title, spec_md, acceptance_criteria_json, status,
-             agent, provider_id, model, permission_profile, compare_of, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
+             agent, provider_id, model, permission_profile, compare_of, created_at, updated_at,
+             budget_usd_override, budget_tokens_override, stuck_minutes_override)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?16)",
             rusqlite::params![
                 id,
                 original.ticket_id,
@@ -234,7 +278,10 @@ pub fn add_candidates(
                 clean(pick.model.clone()),
                 original.permission_profile,
                 original.id,
-                now
+                now,
+                original.budget_usd_override,
+                original.budget_tokens_override.map(|v| v.min(i64::MAX as u64) as i64),
+                original.stuck_minutes_override
             ],
         )?;
         tx.execute(
@@ -305,7 +352,8 @@ pub fn update(conn: &Connection, id: &str, input: TaskInput) -> Result<Task> {
     check(conn, &input)?;
     conn.execute(
         "UPDATE task SET title = ?2, spec_md = ?3, acceptance_criteria_json = ?4, agent = ?5, provider_id = ?6,
-         model = ?7, permission_profile = ?8, updated_at = ?9 WHERE id = ?1",
+         model = ?7, permission_profile = ?8, updated_at = ?9, budget_usd_override = ?10,
+         budget_tokens_override = ?11, stuck_minutes_override = ?12 WHERE id = ?1",
         rusqlite::params![
             id,
             required(&input.title, "子任务标题")?,
@@ -315,7 +363,10 @@ pub fn update(conn: &Connection, id: &str, input: TaskInput) -> Result<Task> {
             clean(input.provider_id),
             clean(input.model),
             clean(input.permission_profile),
-            crate::util::now()
+            crate::util::now(),
+            input.budget_usd_override,
+            input.budget_tokens_override.map(|v| v.min(i64::MAX as u64) as i64),
+            input.stuck_minutes_override
         ],
     )?;
     get(conn, id)
