@@ -92,6 +92,11 @@ pub enum EngineEvent {
         ticket_key: String,
         body: String,
     },
+    /// 调度流暂停 / 恢复了。
+    Scheduler {
+        paused: bool,
+        paused_at: Option<String>,
+    },
     /// 后端子任务产出了接口文档，等它的子任务解锁。
     ApiDocReady {
         ticket_key: String,
@@ -99,6 +104,19 @@ pub enum EngineEvent {
         path: String,
         unblocked: usize,
     },
+}
+
+/// 调度流的状态（并发舞台的"暂停流"）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SchedulerStatus {
+    pub paused: bool,
+    /// 暂停的时间；没暂停时为空。
+    pub paused_at: Option<String>,
+    /// 正在跑的运行数（不含委派出去的）。
+    pub running: u32,
+    /// 排队中的运行数。
+    pub queued: u32,
+    pub max_concurrency: u32,
 }
 
 pub type Listener = Arc<dyn Fn(EngineEvent) + Send + Sync>;
@@ -122,6 +140,8 @@ pub struct StartOptions {
     pub prompt_override: Option<String>,
     /// 幂等键：同一个键重复提交只入队一次。
     pub command_id: Option<String>,
+    /// 强制提前启动：不等依赖的子任务完成（"等依赖"的子任务也能开始）。会记一条工单时间线。
+    pub ignore_deps: bool,
     /// 引擎自己发起的"检查失败自动修复"：第几次。界面传不进来。
     #[serde(skip)]
     pub auto_fix: Option<u32>,
@@ -253,6 +273,8 @@ struct Inner {
     shutdown: AtomicBool,
     /// 为真时不派发新的运行、不开始新的 AI 分析（安装更新期间）。
     hold: AtomicBool,
+    /// 用户暂停了调度流：排队的运行留在队列里，暂停时间（RFC 3339）。只在内存里，重启后恢复派发。
+    paused: Mutex<Option<String>>,
     workers: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -300,6 +322,7 @@ impl Engine {
             wake: (Mutex::new(false), Condvar::new()),
             shutdown: AtomicBool::new(false),
             hold: AtomicBool::new(false),
+            paused: Mutex::new(None),
             workers: Mutex::new(Vec::new()),
         });
         let sched = inner.clone();
@@ -831,6 +854,29 @@ impl Engine {
         Ok(Hold(self.inner.clone()))
     }
 
+    /// 暂停调度流：排队中的运行不再开始（委派出去的除外），已在跑的照常跑完；
+    /// 依赖满足后自动入队的子任务也只入队、等恢复后再开始。重复调用不改最初的暂停时间。
+    pub fn pause_scheduler(&self) -> Result<SchedulerStatus> {
+        {
+            let mut p = self.inner.paused.lock().unwrap();
+            if p.is_none() {
+                *p = Some(crate::util::now());
+            }
+        }
+        self.inner.scheduler_changed()
+    }
+
+    /// 恢复调度流，立刻按并发上限派发排队的运行。
+    pub fn resume_scheduler(&self) -> Result<SchedulerStatus> {
+        *self.inner.paused.lock().unwrap() = None;
+        self.inner.wake();
+        self.inner.scheduler_changed()
+    }
+
+    pub fn scheduler_status(&self) -> Result<SchedulerStatus> {
+        self.inner.scheduler_status()
+    }
+
     /// 停掉所有运行并等线程退出。
     pub fn shutdown(&self) {
         self.inner.shutdown.store(true, Ordering::SeqCst);
@@ -1174,8 +1220,11 @@ impl Inner {
                 }
             }
             let task = tasks::get(&conn, task_id)?;
-            workflow::check_task_can_start(&task.status)?;
-            if let Some(dep) = tasks::unmet_dependency(&conn, &task)? {
+            let unmet = tasks::unmet_dependency(&conn, &task)?;
+            if !(opts.ignore_deps && task.status == "blocked") {
+                workflow::check_task_can_start(&task.status)?;
+            }
+            if let Some(dep) = unmet.as_ref().filter(|_| !opts.ignore_deps) {
                 return Err(Error::invalid(format!(
                     "依赖的子任务「{}」还没完成（现在是「{}」），等它完成后再开始。",
                     dep.title,
@@ -1231,6 +1280,22 @@ impl Inner {
             )?;
             tasks::set_status(&tx, &task.id, "queued")?;
             tasks::set_start_when_ready(&tx, &task.id, false)?;
+            if opts.ignore_deps {
+                tx.execute("UPDATE run SET ignore_deps = 1 WHERE id = ?1", [&run.id])?;
+            }
+            if let Some(dep) = unmet.as_ref().filter(|_| opts.ignore_deps) {
+                crate::store::add_timeline(
+                    &tx,
+                    &ticket.id,
+                    "task_force_started",
+                    json!({
+                        "task_id": task.id,
+                        "title": task.title,
+                        "run_id": run.id,
+                        "unmet_dependency": { "task_id": dep.id, "title": dep.title, "status": dep.status },
+                    }),
+                )?;
+            }
             tasks::refresh_blocked(&tx, &ticket.id)?;
             if let Some(h) = &plan.handoff {
                 tx.execute(
@@ -1289,6 +1354,32 @@ impl Inner {
         });
     }
 
+    fn scheduler_status(&self) -> Result<SchedulerStatus> {
+        let conn = lock(&self.db);
+        let queued: u32 = conn.query_row(
+            "SELECT COUNT(*) FROM run WHERE status = 'queued'",
+            [],
+            |r| r.get(0),
+        )?;
+        let paused_at = self.paused.lock().unwrap().clone();
+        Ok(SchedulerStatus {
+            paused: paused_at.is_some(),
+            paused_at,
+            running: runs::count_running(&conn)?,
+            queued,
+            max_concurrency: settings::get(&conn)?.max_concurrency,
+        })
+    }
+
+    fn scheduler_changed(&self) -> Result<SchedulerStatus> {
+        let status = self.scheduler_status()?;
+        self.emit(EngineEvent::Scheduler {
+            paused: status.paused,
+            paused_at: status.paused_at.clone(),
+        });
+        Ok(status)
+    }
+
     fn wake(&self) {
         *self.wake.0.lock().unwrap() = true;
         self.wake.1.notify_all();
@@ -1318,8 +1409,10 @@ impl Inner {
                     return Ok(());
                 }
                 let max = settings::get(&conn)?.max_concurrency;
-                // 委派出去的运行不占并发名额：调用方正占着名额等它，否则并发上限为 1 时会互相等死
-                let next = if runs::count_running(&conn)? >= max {
+                // 委派出去的运行不占并发名额：调用方正占着名额等它，否则并发上限为 1 时会互相等死。
+                // 暂停调度流时也照常派发委派：正在跑的调用方在等它
+                let paused = self.paused.lock().unwrap().is_some();
+                let next = if paused || runs::count_running(&conn)? >= max {
                     runs::next_queued_delegate(&conn)?
                 } else {
                     runs::next_queued(&conn)?
@@ -1575,14 +1668,8 @@ impl Inner {
                 .map(|id| providers::get(&conn, id))
                 .transpose()?;
             let siblings = tasks::list_for_ticket(&conn, &ticket.id)?;
-            (
-                task,
-                ticket,
-                project,
-                settings::get(&conn)?,
-                provider,
-                siblings,
-            )
+            let st = task.guard_settings(&settings::get(&conn)?);
+            (task, ticket, project, st, provider, siblings)
         };
         let kind = AgentKind::parse(&run.agent)?;
         let repo = PathBuf::from(&project.local_path);

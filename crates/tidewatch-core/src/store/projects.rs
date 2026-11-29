@@ -53,6 +53,9 @@ pub struct Project {
     pub default_provider_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// 这个仓库下现在还留着 worktree 的子任务数（合并 / 取消后 worktree 被清理，不再计入）。只读。
+    #[serde(default)]
+    pub active_worktrees: u32,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -71,6 +74,8 @@ pub struct ProjectInput {
 }
 
 const KINDS: &[&str] = &["backend", "frontend", "fullstack", "other"];
+const ACTIVE_WORKTREES: &str =
+    "(SELECT COUNT(*) FROM task WHERE task.project_id = project.id AND task.worktree_path IS NOT NULL)";
 const COLS: &str = "id, name, kind, local_path, git_url, default_branch, context_md, commands_json, default_agent, default_provider_id, created_at, updated_at";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Project> {
@@ -89,6 +94,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Project> {
         default_provider_id: r.get(9)?,
         created_at: r.get::<_, Option<String>>(10)?.unwrap_or_default(),
         updated_at: r.get::<_, Option<String>>(11)?.unwrap_or_default(),
+        active_worktrees: r.get(12)?,
     })
 }
 
@@ -200,7 +206,7 @@ pub fn update(conn: &Connection, id: &str, input: ProjectInput) -> Result<Projec
 
 pub fn get(conn: &Connection, id: &str) -> Result<Project> {
     conn.query_row(
-        &format!("SELECT {COLS} FROM project WHERE id = ?1"),
+        &format!("SELECT {COLS}, {ACTIVE_WORKTREES} FROM project WHERE id = ?1"),
         [id],
         row,
     )
@@ -208,7 +214,9 @@ pub fn get(conn: &Connection, id: &str) -> Result<Project> {
 }
 
 pub fn list(conn: &Connection) -> Result<Vec<Project>> {
-    let mut st = conn.prepare(&format!("SELECT {COLS} FROM project ORDER BY created_at"))?;
+    let mut st = conn.prepare(&format!(
+        "SELECT {COLS}, {ACTIVE_WORKTREES} FROM project ORDER BY created_at"
+    ))?;
     let rows = st
         .query_map([], row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;

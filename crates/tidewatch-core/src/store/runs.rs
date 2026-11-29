@@ -199,17 +199,18 @@ pub fn next_queued_delegate(conn: &Connection) -> Result<Option<Run>> {
 }
 
 /// 队首：工单优先级高的先，其次先入队的先；同一子任务已有 Run 在跑则跳过。
+/// 强制提前启动（`ignore_deps`）的运行不等依赖。
 pub fn next_queued(conn: &Connection) -> Result<Option<Run>> {
-    // 依赖的子任务在排队期间被打回了：这一轮留在队列里，等依赖重新完成后再跑
+    // 依赖的子任务在排队期间被打回了：这一轮留在队列里，等依赖重新完成后再跑（强制启动的除外）
     let runs = query(
         conn,
         "WHERE status = 'queued' AND (task_id IS NULL OR task_id NOT IN
            (SELECT task_id FROM run WHERE status IN ('starting', 'running', 'finalizing', 'stopping') AND task_id IS NOT NULL))
-         AND NOT EXISTS
+         AND (run.ignore_deps = 1 OR NOT EXISTS
            (SELECT 1 FROM task_dependency d JOIN task p ON p.id = d.depends_on_task_id
             WHERE d.task_id = run.task_id AND p.status NOT IN ('review', 'accepted', 'merged')
               AND NOT (COALESCE(d.artifact_kind, '') = 'api_doc'
-                       AND EXISTS (SELECT 1 FROM artifact a WHERE a.task_id = p.id AND a.kind = 'api_doc')))
+                       AND EXISTS (SELECT 1 FROM artifact a WHERE a.task_id = p.id AND a.kind = 'api_doc'))))
          ORDER BY (SELECT CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END
                    FROM ticket t WHERE t.id = run.ticket_id), queued_at, id LIMIT 1",
         &[],

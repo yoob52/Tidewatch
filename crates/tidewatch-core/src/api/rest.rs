@@ -183,7 +183,7 @@ pub(super) fn handle(
             let list = projects::list(&lock(engine.db()))?;
             ok(json!(list
                 .iter()
-                .map(|p| json!({ "id": p.id, "name": p.name, "kind": p.kind }))
+                .map(|p| json!({ "id": p.id, "name": p.name, "kind": p.kind, "active_worktrees": p.active_worktrees }))
                 .collect::<Vec<_>>()))
         }
         ("GET", ["tickets"]) => {
@@ -278,6 +278,7 @@ pub(super) fn handle(
             let opts = StartOptions {
                 instruction: text(&body, "instruction").map(String::from),
                 command_id: text(&body, "command_id").map(String::from),
+                ignore_deps: body.get("ignore_deps") == Some(&json!(true)),
                 ..Default::default()
             };
             confirm_full_auto(engine, m, id, &opts, &body)?;
@@ -321,6 +322,15 @@ pub(super) fn handle(
             writer(m)?;
             engine.stop_run(id)?;
             ok(json!({ "ok": true }))
+        }
+        ("GET", ["scheduler"]) => ok(json!(engine.scheduler_status()?)),
+        ("POST", ["scheduler", "pause"]) => {
+            writer(m)?;
+            ok(json!(engine.pause_scheduler()?))
+        }
+        ("POST", ["scheduler", "resume"]) => {
+            writer(m)?;
+            ok(json!(engine.resume_scheduler()?))
         }
         ("GET", ["questions"]) => ok(json!(questions::list_open(&lock(engine.db()))?)),
         ("POST", ["questions", id, "answer"]) => {
