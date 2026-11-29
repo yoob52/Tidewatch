@@ -196,10 +196,16 @@ export function TaskDagView({
   }, [tasks]);
 
   const projectName = (id: string) => projects.find((p) => p.id === id)?.name ?? tr('已删除的项目');
-  const latestRun = (taskId: string) => d.runs.find((r) => r.task_id === taskId);
+  const latestRun = (taskId: string) => {
+    for (let i = d.runs.length - 1; i >= 0; i--) {
+      if (d.runs[i].task_id === taskId) return d.runs[i];
+    }
+    return undefined;
+  };
 
+  const isBusy = selected ? selected.status === 'running' || selected.status === 'queued' : false;
   const saveSelected = async () => {
-    if (!selected || !draft) return;
+    if (!selected || !draft || isBusy) return;
     setSaving(true);
     const updated = await ui.attempt(api.taskUpdate(selected.id, draft), tr('已保存任务配置'));
     setSaving(false);
@@ -242,8 +248,6 @@ export function TaskDagView({
   }
 
   const prdVer = d.versions[d.versions.length - 1]?.version ?? 1;
-  const boundProjects = projects.filter((p) => d.ticket.projects.some((x) => x.project_id === p.id));
-  const projectChoices = boundProjects.length ? boundProjects : projects;
 
   return (
     <div className="dag-shell">
@@ -364,6 +368,7 @@ export function TaskDagView({
               <label>{tr('子任务标题')}</label>
               <input
                 className="input"
+                disabled={isBusy}
                 value={draft.title}
                 onChange={(e) => setDraft({ ...draft, title: e.target.value })}
               />
@@ -372,31 +377,21 @@ export function TaskDagView({
             <div className="form-grid" style={{ gap: 8 }}>
               <div className="field-grp">
                 <label>{tr('类型')}</label>
-                <select
+                <input
                   className="input"
-                  value={draft.kind}
-                  onChange={(e) => setDraft({ ...draft, kind: e.target.value as TaskInput['kind'] })}
-                >
-                  {Object.entries(TASK_KIND).map(([k, v]) => (
-                    <option key={k} value={k}>
-                      {v.name}
-                    </option>
-                  ))}
-                </select>
+                  readOnly
+                  value={TASK_KIND[selected.kind]?.name ?? selected.kind}
+                  title={tr('创建后不可更改')}
+                />
               </div>
               <div className="field-grp">
                 <label>{tr('项目')}</label>
-                <select
+                <input
                   className="input"
-                  value={draft.project_id}
-                  onChange={(e) => setDraft({ ...draft, project_id: e.target.value })}
-                >
-                  {projectChoices.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                  readOnly
+                  value={projectName(selected.project_id)}
+                  title={tr('创建后不可更改')}
+                />
               </div>
             </div>
 
@@ -405,6 +400,7 @@ export function TaskDagView({
                 <label>Agent</label>
                 <select
                   className="input"
+                  disabled={isBusy}
                   value={draft.agent ?? ''}
                   onChange={(e) => setDraft({ ...draft, agent: e.target.value || null })}
                 >
@@ -420,6 +416,7 @@ export function TaskDagView({
                 <label>Provider</label>
                 <select
                   className="input"
+                  disabled={isBusy}
                   value={draft.provider_id ?? ''}
                   onChange={(e) => setDraft({ ...draft, provider_id: e.target.value || null })}
                 >
@@ -438,6 +435,7 @@ export function TaskDagView({
                 <label>{tr('模型')}</label>
                 <input
                   className="input mono"
+                  disabled={isBusy}
                   placeholder={tr('跟随 Provider 默认')}
                   value={draft.model ?? ''}
                   onChange={(e) => setDraft({ ...draft, model: e.target.value || null })}
@@ -447,6 +445,7 @@ export function TaskDagView({
                 <label>{tr('权限档位')}</label>
                 <select
                   className="input"
+                  disabled={isBusy}
                   value={draft.permission_profile ?? ''}
                   onChange={(e) => setDraft({ ...draft, permission_profile: e.target.value || null })}
                 >
@@ -473,69 +472,31 @@ export function TaskDagView({
                 <label>{tr('单任务预算 ($)')}</label>
                 <input
                   className="input mono"
-                  type="number"
-                  min={0}
-                  step={0.5}
-                  placeholder={tr('跟随全局')}
-                  value={draft.budget_usd_override ?? ''}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      budget_usd_override: e.target.value === '' ? null : Number(e.target.value),
-                    })
-                  }
+                  readOnly
+                  value={selected.budget_usd_override != null ? `$${selected.budget_usd_override}` : tr('跟随全局')}
+                  title={tr('单任务预算上限由后端策略控制')}
                 />
               </div>
             </div>
 
-            {tasks.length > 1 && (
+            {selected.depends_on.length > 0 && (
               <div className="field-grp">
                 <label>{tr('前置依赖')}</label>
                 <div className="dag-dep-picks">
-                  {tasks
-                    .filter((k) => k.id !== selected.id)
-                    .map((k) => {
-                      const on = draft.depends_on.includes(k.id);
-                      return (
-                        <button
-                          key={k.id}
-                          type="button"
-                          className={`dag-dep-chip ${on ? 'on' : ''}`}
-                          onClick={() => {
-                            const depends_on = on
-                              ? draft.depends_on.filter((x) => x !== k.id)
-                              : [...draft.depends_on, k.id];
-                            setDraft({
-                              ...draft,
-                              depends_on,
-                              api_doc_deps: (draft.api_doc_deps ?? []).filter((x) => depends_on.includes(x)),
-                            });
-                          }}
-                        >
-                          <KindStamp kind={k.kind} />
-                          <span className="mono">{indexMap.get(k.id)}</span>
-                          <span className="ell">{k.title}</span>
-                        </button>
-                      );
-                    })}
+                  {selected.depends_on.map((depId) => {
+                    const k = tasks.find((x) => x.id === depId);
+                    if (!k) return null;
+                    const apiOnly = (selected.api_doc_deps ?? []).includes(depId);
+                    return (
+                      <div key={depId} className="dag-dep-chip on">
+                        <KindStamp kind={k.kind} />
+                        <span className="mono">{indexMap.get(k.id)}</span>
+                        <span className="ell">{k.title}</span>
+                        {apiOnly && <span className="tag tide" style={{ marginLeft: 'auto' }}>API</span>}
+                      </div>
+                    );
+                  })}
                 </div>
-                {draft.depends_on.some((id) => tasks.find((k) => k.id === id)?.kind === 'backend') && (
-                  <label className="row" style={{ marginTop: 6, fontSize: 11.5, cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={(draft.api_doc_deps ?? []).length > 0}
-                      onChange={(e) =>
-                        setDraft({
-                          ...draft,
-                          api_doc_deps: e.target.checked
-                            ? draft.depends_on.filter((id) => tasks.find((k) => k.id === id)?.kind === 'backend')
-                            : [],
-                        })
-                      }
-                    />
-                    <span>{tr('后端产出接口文档即可提前解锁')}</span>
-                  </label>
-                )}
               </div>
             )}
 
@@ -543,18 +504,23 @@ export function TaskDagView({
               <label>{tr('自动注入上下文')}</label>
               <div className="card mono dag-ctx-box">
                 <div>• PRD v{prdVer}{d.ticket.finalized_version_id ? tr('（已锁定）') : ''}</div>
-                {draft.depends_on.length > 0 && (
+                {selected.depends_on.length > 0 && (
                   <div>
                     • {tr('上游依赖：')}
-                    {draft.depends_on.map((id) => `${indexMap.get(id) ?? '?'} ${tasks.find((k) => k.id === id)?.title ?? ''}`).join(' / ')}
+                    {selected.depends_on.map((id) => `${indexMap.get(id) ?? '?'} ${tasks.find((k) => k.id === id)?.title ?? ''}`).join(' / ')}
                   </div>
                 )}
-                <div>• {tr('仓库：')}{projectName(draft.project_id)}</div>
+                <div>• {tr('仓库：')}{projectName(selected.project_id)}</div>
               </div>
             </div>
 
             <div className="row" style={{ gap: 7, marginTop: 'auto', paddingTop: 8 }}>
-              <button className="btn primary grow" onClick={() => void saveSelected()} disabled={saving || !draft.title.trim()}>
+              <button
+                className="btn primary grow"
+                onClick={() => void saveSelected()}
+                disabled={saving || isBusy || !draft.title.trim()}
+                title={isBusy ? tr('运行中不可修改配置') : undefined}
+              >
                 {saving ? tr('保存中…') : tr('保存配置')}
               </button>
               {selected.status === 'blocked' ? (
