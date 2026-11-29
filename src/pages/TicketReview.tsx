@@ -6,7 +6,7 @@ import { useData } from '../lib/data';
 import { Icon } from '../lib/Icon';
 import { AgentTag, Empty, Inline, Md, Modal, Ripple, fmtCost, fmtDur, go, runActive, runSeconds, useLoad, useUi } from '../lib/ui';
 import { useConfirmTicketRun } from '../lib/start';
-import { RunOptionsFields, useChooseTicketRun } from '../lib/runOptions';
+import { RunOptionsFields, runPickMisfit, useChooseTicketRun } from '../lib/runOptions';
 import type { TabProps } from './Ticket';
 
 const SEV: Record<Severity, [string, string]> = {
@@ -133,7 +133,7 @@ export function FinalizeDialog({ d, blockers, onClose, onDone }: { d: TabProps['
           <button className="btn" onClick={onClose}>
             {tr('再看看')}
           </button>
-          <button className="btn primary" disabled={blocked || busy} onClick={() => void confirm()}>
+          <button className="btn primary" disabled={blocked || busy || (runAi && !!config && runPickMisfit(config, providers, options))} onClick={() => void confirm()}>
             <Icon name="lock" size={14} />
             {tr('确认定稿')}
           </button>
@@ -174,7 +174,7 @@ export function FinalizeDialog({ d, blockers, onClose, onDone }: { d: TabProps['
           </span>
         </label>
       )}
-      {runAi && config && <RunOptionsFields config={config} providers={providers} value={options} onChange={setOptions} />}
+      {runAi && config && <RunOptionsFields config={config} providers={providers} value={options} onChange={setOptions} pickAgent />}
       {runAi && error && <p className="dim" role="alert">{error}</p>}
     </Modal>
   );

@@ -702,6 +702,16 @@ fn ticket_update(
 }
 
 #[tauri::command]
+fn ticket_set_agent(
+    state: State,
+    id: String,
+    agent: Option<String>,
+    provider_id: Option<String>,
+) -> CmdResult<tickets::Ticket> {
+    tickets::set_agent_defaults(&lock(state.engine.db()), &id, agent, provider_id).map_err(err)
+}
+
+#[tauri::command]
 fn ticket_bind_projects(
     state: State,
     id: String,
@@ -1670,6 +1680,7 @@ pub fn run() {
             ticket_get,
             ticket_create,
             ticket_update,
+            ticket_set_agent,
             ticket_bind_projects,
             ticket_save_prd,
             ticket_transition,

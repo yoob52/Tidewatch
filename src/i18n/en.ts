@@ -1358,4 +1358,13 @@ export const EN: Record<string, string> = {
   '{0} 个可验收分支': '{0} reviewable branches',
   '需求变更': 'Change Request',
   '← 并发舞台': '← Stage',
+  '只用于这次运行，不改工单的默认设置。': 'Only for this run; the ticket defaults stay unchanged.',
+  '跟随默认（{0}）': 'Follow default ({0})',
+  '这个 Provider 不支持 {0}，请换一个。': "This provider doesn't support {0}; pick another.",
+  '跟随子任务设置（{0}）': 'Task setting ({0})',
+  '跟随 Agent 默认': 'Agent default',
+  '更改': 'Change',
+  '工单的 Agent 设置': 'Ticket agent settings',
+  '只影响之后开始的运行；子任务单独设了的以子任务为准。': 'Affects runs started from now on; tasks with their own setting keep it.',
+  '跟随项目 / 全局默认（{0}）': 'Follow project / global default ({0})',
 };

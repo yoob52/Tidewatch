@@ -391,6 +391,8 @@ export interface TaskInput {
   budget_tokens_override?: number | null;
   /** 连续多少分钟没输出算卡住，覆盖 `Settings.stuck_minutes`。 */
   stuck_minutes_override?: number | null;
+  /** 这个子任务默认的思考程度：null 跟随 Agent 默认；单次运行时选的优先于它。 */
+  reasoning_effort?: string | null;
 }
 
 /** 子任务实际生效的护栏（并发舞台卡片上的「预算上限 $3.00」、Guard 空闲阈值）。 */
@@ -590,12 +592,17 @@ export interface RunOverrides {
 export interface TicketRunOptions {
   runtime?: RunOverrides;
   resume_run_id?: string;
+  /** 这次运行换用的 Agent / Provider；不传跟随工单 → 项目 → 全局默认。 */
+  agent?: string;
+  provider_id?: string;
 }
 
 export interface TicketRunConfig {
   agent: string;
   provider_id: string | null;
   model: string | null;
+  /** 不单独选时会用的思考程度（子任务保存的那个）。 */
+  reasoning_effort?: string | null;
   reusable_run?: { id: string; number: number; purpose: string } | null;
 }
 
@@ -949,6 +956,8 @@ export const api = {
   ticketGet: (id: string) => invoke<TicketDetail>('ticket_get', { id }),
   ticketCreate: (input: TicketInput) => invoke<Ticket>('ticket_create', { input }),
   ticketUpdate: (id: string, input: TicketInput) => invoke<Ticket>('ticket_update', { id, input }),
+  ticketSetAgent: (id: string, agent: string | null, providerId: string | null) =>
+    invoke<Ticket>('ticket_set_agent', { id, agent, providerId }),
   ticketBindProjects: (id: string, projects: TicketProject[]) => invoke<Ticket>('ticket_bind_projects', { id, projects }),
   /** origin：image 表示这一版只动了图片（贴图、替换、改效力、移除）。 */
   ticketSavePrd: (id: string, content: string, note?: string, origin?: 'edit' | 'image') =>

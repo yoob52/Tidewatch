@@ -45,6 +45,9 @@ pub struct Task {
     /// Agent 连续多少分钟没输出算卡住。`None` 跟随全局设置，0 不检测。
     #[serde(default)]
     pub stuck_minutes_override: Option<u32>,
+    /// 这个子任务默认的思考程度。`None` 跟随 Agent 默认；单次运行时选的优先于它。
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -81,6 +84,7 @@ pub struct TaskInput {
     pub budget_usd_override: Option<f64>,
     pub budget_tokens_override: Option<u64>,
     pub stuck_minutes_override: Option<u32>,
+    pub reasoning_effort: Option<String>,
 }
 
 impl Task {
@@ -100,7 +104,7 @@ impl Task {
     }
 }
 
-const COLS: &str = "id, ticket_id, kind, project_id, title, spec_md, acceptance_criteria_json, status, agent, provider_id, model, permission_profile, branch, worktree_path, base_commit, merged_commit, created_at, updated_at, pushed_commit, pr_url, compare_of, budget_usd_override, budget_tokens_override, stuck_minutes_override";
+const COLS: &str = "id, ticket_id, kind, project_id, title, spec_md, acceptance_criteria_json, status, agent, provider_id, model, permission_profile, branch, worktree_path, base_commit, merged_commit, created_at, updated_at, pushed_commit, pr_url, compare_of, budget_usd_override, budget_tokens_override, stuck_minutes_override, reasoning_effort";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
     Ok(Task {
@@ -130,6 +134,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
         budget_usd_override: r.get(21)?,
         budget_tokens_override: r.get::<_, Option<i64>>(22)?.map(|v| v.max(0) as u64),
         stuck_minutes_override: r.get(23)?,
+        reasoning_effort: r.get(24)?,
     })
 }
 
@@ -194,8 +199,8 @@ pub fn create(conn: &mut Connection, input: TaskInput) -> Result<Task> {
     tx.execute(
         "INSERT INTO task (id, ticket_id, kind, project_id, title, spec_md, acceptance_criteria_json, status,
          agent, provider_id, model, permission_profile, created_at, updated_at,
-         budget_usd_override, budget_tokens_override, stuck_minutes_override)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14, ?15)",
+         budget_usd_override, budget_tokens_override, stuck_minutes_override, reasoning_effort)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14, ?15, ?16)",
         rusqlite::params![
             id,
             ticket.id,
@@ -211,7 +216,8 @@ pub fn create(conn: &mut Connection, input: TaskInput) -> Result<Task> {
             now,
             input.budget_usd_override,
             input.budget_tokens_override.map(|v| v.min(i64::MAX as u64) as i64),
-            input.stuck_minutes_override
+            input.stuck_minutes_override,
+            clean(input.reasoning_effort)
         ],
     )?;
     for d in &input.depends_on {
@@ -263,8 +269,8 @@ pub fn add_candidates(
         tx.execute(
             "INSERT INTO task (id, ticket_id, kind, project_id, title, spec_md, acceptance_criteria_json, status,
              agent, provider_id, model, permission_profile, compare_of, created_at, updated_at,
-             budget_usd_override, budget_tokens_override, stuck_minutes_override)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?16)",
+             budget_usd_override, budget_tokens_override, stuck_minutes_override, reasoning_effort)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?16, ?17)",
             rusqlite::params![
                 id,
                 original.ticket_id,
@@ -281,7 +287,8 @@ pub fn add_candidates(
                 now,
                 original.budget_usd_override,
                 original.budget_tokens_override.map(|v| v.min(i64::MAX as u64) as i64),
-                original.stuck_minutes_override
+                original.stuck_minutes_override,
+                original.reasoning_effort
             ],
         )?;
         tx.execute(
@@ -353,7 +360,7 @@ pub fn update(conn: &Connection, id: &str, input: TaskInput) -> Result<Task> {
     conn.execute(
         "UPDATE task SET title = ?2, spec_md = ?3, acceptance_criteria_json = ?4, agent = ?5, provider_id = ?6,
          model = ?7, permission_profile = ?8, updated_at = ?9, budget_usd_override = ?10,
-         budget_tokens_override = ?11, stuck_minutes_override = ?12 WHERE id = ?1",
+         budget_tokens_override = ?11, stuck_minutes_override = ?12, reasoning_effort = ?13 WHERE id = ?1",
         rusqlite::params![
             id,
             required(&input.title, "子任务标题")?,
@@ -366,7 +373,8 @@ pub fn update(conn: &Connection, id: &str, input: TaskInput) -> Result<Task> {
             crate::util::now(),
             input.budget_usd_override,
             input.budget_tokens_override.map(|v| v.min(i64::MAX as u64) as i64),
-            input.stuck_minutes_override
+            input.stuck_minutes_override,
+            clean(input.reasoning_effort)
         ],
     )?;
     get(conn, id)

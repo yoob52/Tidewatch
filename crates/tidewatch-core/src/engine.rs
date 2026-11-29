@@ -171,6 +171,20 @@ impl RunOverrides {
         }
         Ok(value)
     }
+
+    /// 这次选的思考程度；没选就用子任务保存的那个（换了不支持它的 Agent 时不用）。
+    fn effort_or(&self, agent: AgentKind, saved: &Option<String>) -> Result<Option<String>> {
+        match self.effort(agent)? {
+            Some(v) => Ok(Some(v)),
+            None => Ok(RunOverrides {
+                reasoning_effort: saved.clone(),
+                ..Default::default()
+            }
+            .effort(agent)
+            .ok()
+            .flatten()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -962,7 +976,7 @@ fn plan_run(
     }
     let model = first([&opts.runtime.model, &task.model])
         .or_else(|| provider.as_ref().and_then(|p| p.default_model.clone()));
-    let reasoning_effort = opts.runtime.effort(kind)?;
+    let reasoning_effort = opts.runtime.effort_or(kind, &task.reasoning_effort)?;
     let permission = first([&task.permission_profile]).unwrap_or(st.default_permission.clone());
     PermissionMode::parse(&permission)?;
 
@@ -1580,11 +1594,29 @@ impl Inner {
         );
         let mut fixing = false;
         if let Some(attempt) = auto_fix {
+            // 自动修复是同一轮的延续：Agent / Provider 没换时沿用这一轮的模型和思考程度
+            let same_agent = (|| -> Result<bool> {
+                let conn = lock(&self.db);
+                let task = tasks::get(&conn, &task_id)?;
+                let ticket = tickets::get(&conn, &task.ticket_id)?;
+                let plan = plan_run(&conn, &task, &ticket, &StartOptions::default())?;
+                Ok(plan.agent == run.agent && plan.provider_id == run.provider_id)
+            })()
+            .unwrap_or(false);
+            let runtime = if same_agent {
+                RunOverrides {
+                    model: run.model.clone(),
+                    reasoning_effort: run.reasoning_effort.clone(),
+                }
+            } else {
+                RunOverrides::default()
+            };
             let started = self.enqueue_task(
                 &task_id,
                 StartOptions {
                     instruction: Some(fin.failures_md.clone()),
                     auto_fix: Some(attempt),
+                    runtime,
                     ..Default::default()
                 },
             );

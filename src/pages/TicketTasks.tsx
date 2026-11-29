@@ -17,7 +17,7 @@ import {
 } from '../lib/api';
 import { useData } from '../lib/data';
 import { useConfirmTicketRun, useStartTask } from '../lib/start';
-import { useChooseDevelopment, useChooseTicketRun } from '../lib/runOptions';
+import { effortLevels, useChooseDevelopment, useChooseTicketRun } from '../lib/runOptions';
 import { Icon } from '../lib/Icon';
 import {
   AGENTS,
@@ -41,7 +41,7 @@ import {
 import type { TabProps } from './Ticket';
 
 function TaskForm({ d, onDone }: { d: TabProps['d']; onDone: (created: boolean) => void }) {
-  const { projects, providers } = useData();
+  const { projects, providers, settings } = useData();
   const ui = useUi();
   const t = d.ticket;
   const bound = projects.filter((p) => t.projects.some((x) => x.project_id === p.id));
@@ -57,10 +57,12 @@ function TaskForm({ d, onDone }: { d: TabProps['d']; onDone: (created: boolean) 
     provider_id: null,
     model: null,
     permission_profile: null,
+    reasoning_effort: null,
     depends_on: [],
     api_doc_deps: [],
   });
   const set = (patch: Partial<TaskInput>) => setF((x) => ({ ...x, ...patch }));
+  const effort = effortLevels(f.agent ?? t.default_agent ?? projects.find((p) => p.id === f.project_id)?.default_agent ?? settings.default_agent);
   const deps = d.tasks.filter((k) => k.status !== 'cancelled');
 
   const submit = async () => {
@@ -129,6 +131,17 @@ function TaskForm({ d, onDone }: { d: TabProps['d']; onDone: (created: boolean) 
           </Field>
           <Field label={tr('模型')} hint={tr('可选')}>
             <input className="input mono" value={f.model ?? ''} onChange={(e) => set({ model: e.target.value || null })} placeholder={tr('跟随 Provider 默认')} />
+          </Field>
+          <Field label={tr('思考程度')} hint={tr('可选')}>
+            <select className="input" disabled={!effort.length} value={f.reasoning_effort && effort.includes(f.reasoning_effort) ? f.reasoning_effort : ''}
+              onChange={(e) => set({ reasoning_effort: e.target.value || null })}>
+              <option value="">{effort.length ? tr('跟随 Agent 默认') : tr('此 Agent 不支持单独设置思考程度')}</option>
+              {effort.map((level) => (
+                <option key={level} value={level}>
+                  {level}
+                </option>
+              ))}
+            </select>
           </Field>
           <Field label={tr('权限档位')}>
             <select className="input" value={f.permission_profile ?? ''} onChange={(e) => set({ permission_profile: e.target.value || null })}>
