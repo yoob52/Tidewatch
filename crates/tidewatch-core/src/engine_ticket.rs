@@ -168,9 +168,6 @@ fn plan_ticket_run_with(
         .as_deref()
         .map(|id| providers::get(conn, id))
         .transpose()?;
-    if let Some(p) = &provider {
-        crate::provider::inject(kind, &p.config()?, None)?;
-    }
     Ok(TicketPlan {
         project,
         agent: kind.as_str().into(),
@@ -203,7 +200,12 @@ fn configure_ticket_run(
     options: &TicketRunOptions,
 ) -> Result<TicketPlan> {
     let mut plan = plan_ticket_run_with(conn, ticket, options)?;
-    plan.reasoning_effort = options.runtime.effort(AgentKind::parse(&plan.agent)?)?;
+    let kind = AgentKind::parse(&plan.agent)?;
+    // 只在真正开始时检查 Agent 和 Provider 配不配：预览配置时默认组合不配，也要能在弹窗里换一个
+    if let Some(id) = &plan.provider_id {
+        crate::provider::inject(kind, &providers::get(conn, id)?.config()?, None)?;
+    }
+    plan.reasoning_effort = options.runtime.effort(kind)?;
     plan.model = first([&options.runtime.model, &plan.model]);
     if let Some(id) = &options.resume_run_id {
         let source = runs::get(conn, id)?;

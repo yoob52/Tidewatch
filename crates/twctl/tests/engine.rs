@@ -2618,6 +2618,42 @@ fn ticket_run_agent_override_and_defaults() {
     );
     let t = tickets::set_agent_defaults(&lock(f.db()), &ticket, None, None).unwrap();
     assert_eq!(t.default_agent, None);
+    // 默认组合不配也能预览配置；开始时才拦，换一个配的 Agent 就能跑
+    let gemini = providers::create(
+        &lock(f.db()),
+        providers::ProviderInput {
+            name: "Gemini".into(),
+            protocol: "gemini".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    tickets::set_agent_defaults(
+        &lock(f.db()),
+        &ticket,
+        Some("claude_code".into()),
+        Some(gemini.id.clone()),
+    )
+    .unwrap();
+    let config = f.engine.ticket_run_config(&ticket, "review").unwrap();
+    assert_eq!(config.provider_id.as_deref(), Some(gemini.id.as_str()));
+    assert!(f
+        .engine
+        .start_review_with(&ticket, true, TicketRunOptions::default())
+        .is_err());
+    let run = f
+        .engine
+        .start_review_with(
+            &ticket,
+            true,
+            TicketRunOptions {
+                agent: Some("mock".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(run.agent, "mock");
+    f.wait_done(&run.id);
 }
 
 /// 子任务保存的思考程度：没单独选时用它；换成不支持它的 Agent 时不用。
