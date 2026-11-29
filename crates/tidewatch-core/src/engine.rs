@@ -1280,8 +1280,10 @@ impl Inner {
             )?;
             tasks::set_status(&tx, &task.id, "queued")?;
             tasks::set_start_when_ready(&tx, &task.id, false)?;
-            if let Some(dep) = unmet.as_ref().filter(|_| opts.ignore_deps) {
+            if opts.ignore_deps {
                 tx.execute("UPDATE run SET ignore_deps = 1 WHERE id = ?1", [&run.id])?;
+            }
+            if let Some(dep) = unmet.as_ref().filter(|_| opts.ignore_deps) {
                 crate::store::add_timeline(
                     &tx,
                     &ticket.id,
