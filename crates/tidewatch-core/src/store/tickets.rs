@@ -559,6 +559,29 @@ pub fn set_criteria(conn: &Connection, id: &str, criteria: Vec<String>) -> Resul
     get(conn, &t.id)
 }
 
+/// 改工单的默认 Agent / Provider：任何状态都能改，只影响之后开始的运行。`None` 跟随项目 / 全局。
+pub fn set_agent_defaults(
+    conn: &Connection,
+    id: &str,
+    agent: Option<String>,
+    provider_id: Option<String>,
+) -> Result<Ticket> {
+    let t = get(conn, id)?;
+    let agent = clean(agent);
+    if let Some(a) = &agent {
+        crate::agent::AgentKind::parse(a)?;
+    }
+    let provider_id = clean(provider_id);
+    if let Some(p) = &provider_id {
+        super::providers::get(conn, p)?;
+    }
+    conn.execute(
+        "UPDATE ticket SET default_agent = ?2, default_provider_id = ?3, updated_at = ?4 WHERE id = ?1",
+        rusqlite::params![t.id, agent, provider_id, crate::util::now()],
+    )?;
+    get(conn, &t.id)
+}
+
 /// 发起变更：定稿后的工单回到人工审核，正文重新可编辑。
 /// 记下此刻的定稿版本，再次定稿时用它和新版本做影响分析。
 pub fn request_change(conn: &mut Connection, id: &str, reason: &str) -> Result<Ticket> {

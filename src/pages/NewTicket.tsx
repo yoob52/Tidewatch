@@ -153,7 +153,7 @@ export function NewTicketPage() {
           agent: project?.default_agent ?? settings.default_agent,
           provider_id,
           model: providers.find((p) => p.id === provider_id)?.default_model ?? null,
-        }, to === 'ai_review' ? tr('提交预审') : tr('配置子任务运行'));
+        }, to === 'ai_review' ? tr('提交预审') : tr('配置子任务运行'), to === 'ai_review');
         if (!options || !(await confirmRun())) return;
       }
       const t = await api.ticketCreate({

@@ -174,7 +174,7 @@ export function FinalizeDialog({ d, blockers, onClose, onDone }: { d: TabProps['
           </span>
         </label>
       )}
-      {runAi && config && <RunOptionsFields config={config} providers={providers} value={options} onChange={setOptions} />}
+      {runAi && config && <RunOptionsFields config={config} providers={providers} value={options} onChange={setOptions} pickAgent />}
       {runAi && error && <p className="dim" role="alert">{error}</p>}
     </Modal>
   );

@@ -2,33 +2,76 @@ import { useId, useState } from 'react';
 import { api, type DevelopmentTaskPlan, type Provider, type RunOverrides, type TicketRunConfig, type TicketRunOptions } from './api';
 import { useData } from './data';
 import { tr } from './i18n';
-import { AgentTag, Field, Modal, useUi } from './ui';
+import { AGENTS, AgentTag, Field, Modal, useUi } from './ui';
 
-export function RunOptionsFields({ config, providers, value, onChange }: {
+/** 这个 Agent 能单独选的思考程度；空数组 = 不支持。 */
+export function effortLevels(agent: string): string[] {
+  return agent === 'codex' ? ['minimal', 'low', 'medium', 'high', 'xhigh'] : agent === 'claude_code' ? ['low', 'medium', 'high'] : [];
+}
+
+/** Provider 的协议能不能给这个 Agent 用（和后端 `Protocol::supports` 一致）。 */
+export function providerFits(p: Provider, agent: string): boolean {
+  const k = p.protocol;
+  if (agent === 'mock' || k === 'native') return true;
+  if (agent === 'claude_code') return k === 'anthropic';
+  if (agent === 'codex') return k === 'openai_responses' || k === 'openai_chat';
+  if (agent === 'opencode' || agent === 'aider') return k !== 'gemini';
+  if (agent === 'gemini') return k === 'gemini';
+  return false;
+}
+
+export function RunOptionsFields({ config, providers, value, onChange, pickAgent }: {
   config: TicketRunConfig;
   providers: Provider[];
   value: TicketRunOptions;
   onChange: (options: TicketRunOptions) => void;
+  /** 工单级运行（预审 / 拆分 / 影响分析）可以这次换一个 Agent / Provider。 */
+  pickAgent?: boolean;
 }) {
   const id = useId();
-  const models = providers.find((p) => p.id === config.provider_id)?.models ?? [];
-  const effort = config.agent === 'codex'
-    ? ['minimal', 'low', 'medium', 'high', 'xhigh']
-    : config.agent === 'claude_code' ? ['low', 'medium', 'high'] : [];
+  const agent = value.agent ?? config.agent;
+  const provider = providers.find((p) => p.id === (value.provider_id ?? config.provider_id));
+  const models = provider?.models ?? [];
+  const effort = effortLevels(agent);
+  const saved = config.reasoning_effort && effort.includes(config.reasoning_effort) ? config.reasoning_effort : null;
+  const defaultModel = value.provider_id ? provider?.default_model : config.model;
   const runtime = (patch: RunOverrides) => onChange({ ...value, runtime: { ...value.runtime, ...patch } });
+  const agentName = (a: string) => AGENTS[a]?.name ?? a;
   return (
     <div>
-      <div className="row" style={{ margin: '10px 0' }}><AgentTag agent={config.agent} /></div>
+      {pickAgent ? (
+        <div className="form-grid">
+          <Field label="Agent" hint={tr('只用于这次运行，不改工单的默认设置。')}>
+            <select className="input" aria-label="Agent" value={value.agent ?? ''}
+              onChange={(e) => onChange({ ...value, agent: e.target.value || undefined, provider_id: undefined, runtime: { ...value.runtime, reasoning_effort: undefined } })}>
+              <option value="">{tr('跟随默认（{0}）', agentName(config.agent))}</option>
+              {Object.entries(AGENTS).map(([k, v]) => <option key={k} value={k}>{v.name}</option>)}
+            </select>
+          </Field>
+          <Field label="Provider">
+            <select className="input" aria-label="Provider" value={value.provider_id ?? ''}
+              onChange={(e) => onChange({ ...value, provider_id: e.target.value || undefined, runtime: { ...value.runtime, model: undefined } })}>
+              <option value="">{tr('跟随默认（{0}）', providers.find((p) => p.id === config.provider_id)?.name ?? tr('本机登录态'))}</option>
+              {providers.filter((p) => providerFits(p, agent)).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            {provider && !providerFits(provider, agent) && (
+              <p className="dim" role="alert">{tr('这个 Provider 不支持 {0}，请换一个。', agentName(agent))}</p>
+            )}
+          </Field>
+        </div>
+      ) : (
+        <div className="row" style={{ margin: '10px 0' }}><AgentTag agent={config.agent} /></div>
+      )}
       <Field label={tr('模型')}>
         <input className="input mono" aria-label={tr('模型')} list={models.length ? id : undefined}
-          value={value.runtime?.model ?? ''} placeholder={config.model ?? tr('默认模型')}
+          value={value.runtime?.model ?? ''} placeholder={defaultModel ?? tr('默认模型')}
           onChange={(e) => runtime({ model: e.target.value })} />
         {models.length > 0 && <datalist id={id}>{models.map((model) => <option key={model} value={model} />)}</datalist>}
       </Field>
       <Field label={tr('思考程度')}>
         <select className="input" aria-label={tr('思考程度')} disabled={!effort.length}
           value={value.runtime?.reasoning_effort ?? ''} onChange={(e) => runtime({ reasoning_effort: e.target.value })}>
-          <option value="">{effort.length ? tr('跟随默认') : tr('此 Agent 不支持单独设置思考程度')}</option>
+          <option value="">{!effort.length ? tr('此 Agent 不支持单独设置思考程度') : saved ? tr('跟随子任务设置（{0}）', saved) : tr('跟随默认')}</option>
           {effort.map((level) => <option key={level} value={level}>{level}</option>)}
         </select>
       </Field>
@@ -46,10 +89,11 @@ export function RunOptionsFields({ config, providers, value, onChange }: {
   );
 }
 
-function RunOptionsDialog({ config, providers, title, finish }: {
+function RunOptionsDialog({ config, providers, title, pickAgent, finish }: {
   config: TicketRunConfig;
   providers: Provider[];
   title: string;
+  pickAgent?: boolean;
   finish: (options: TicketRunOptions | null) => void;
 }) {
   const [options, setOptions] = useState<TicketRunOptions>({});
@@ -60,7 +104,7 @@ function RunOptionsDialog({ config, providers, title, finish }: {
         <button className="btn primary" onClick={() => finish(options)}>{tr('确定')}</button>
       </>
     }>
-      <RunOptionsFields config={config} providers={providers} value={options} onChange={setOptions} />
+      <RunOptionsFields config={config} providers={providers} value={options} onChange={setOptions} pickAgent={pickAgent} />
     </Modal>
   );
 }
@@ -68,8 +112,10 @@ function RunOptionsDialog({ config, providers, title, finish }: {
 export function useChooseRun() {
   const ui = useUi();
   const { providers } = useData();
-  return (config: TicketRunConfig, title: string) =>
-    ui.choose<TicketRunOptions>((finish) => <RunOptionsDialog config={config} providers={providers} title={title} finish={finish} />);
+  return (config: TicketRunConfig, title: string, pickAgent = false) =>
+    ui.choose<TicketRunOptions>((finish) => (
+      <RunOptionsDialog config={config} providers={providers} title={title} pickAgent={pickAgent} finish={finish} />
+    ));
 }
 
 export function useChooseTicketRun() {
@@ -77,7 +123,7 @@ export function useChooseTicketRun() {
   const choose = useChooseRun();
   return async (id: string, purpose: 'review' | 'split' | 'impact', title: string) => {
     const config = await ui.attempt(api.ticketRunConfig(id, purpose));
-    return config ? choose(config, title) : null;
+    return config ? choose(config, title, true) : null;
   };
 }
 

@@ -5,7 +5,7 @@ import { api, type TicketDetail, type TicketStatus, type TimelineEvent } from '.
 import { useData } from '../lib/data';
 import { FLOW } from '../lib/flow';
 import { useConfirmTicketRun } from '../lib/start';
-import { useChooseDevelopment, useChooseTicketRun } from '../lib/runOptions';
+import { providerFits, useChooseDevelopment, useChooseTicketRun } from '../lib/runOptions';
 import { Icon } from '../lib/Icon';
 import {
   imageFiles,
@@ -23,6 +23,7 @@ import {
   AGENTS,
   AgentTag,
   Empty,
+  Field,
   KindStamp,
   Md,
   Modal,
@@ -248,7 +249,7 @@ export function TicketPage({ ticketKey, tab }: { ticketKey: string; tab?: string
         ) : current === 'runs' ? (
           <RunsTab d={d} />
         ) : (
-          <OverviewTab d={d} onBind={canBind ? () => setBinding(true) : undefined} />
+          <OverviewTab d={d} reload={reload} onBind={canBind ? () => setBinding(true) : undefined} />
         )}
       </div>
     </div>
@@ -524,7 +525,53 @@ export function ProjectBindings({ d, reload, onClose }: TabProps & { onClose: ()
   );
 }
 
-function OverviewTab({ d, onBind }: { d: TicketDetail; onBind?: () => void }) {
+/** 工单的默认 Agent / Provider：子任务没单独设的、预审 / 拆分 / 影响分析都用它。 */
+function TicketAgentDialog({ d, inherited, onClose, onSaved }: {
+  d: TicketDetail;
+  inherited: { agent: string; providerId: string | null };
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const ui = useUi();
+  const { providers } = useData();
+  const t = d.ticket;
+  const [agent, setAgent] = useState(t.default_agent ?? '');
+  const [providerId, setProviderId] = useState(t.default_provider_id ?? '');
+  const [saving, setSaving] = useState(false);
+  const effectiveAgent = agent || inherited.agent;
+  const provider = providers.find((p) => p.id === (providerId || inherited.providerId));
+  const misfit = provider && !providerFits(provider, effectiveAgent);
+  const save = async () => {
+    setSaving(true);
+    const ok = await ui.attempt(api.ticketSetAgent(t.id, agent || null, providerId || null), tr('已保存'));
+    setSaving(false);
+    if (ok) await onSaved();
+  };
+  return (
+    <Modal title={tr('工单的 Agent 设置')} width={480} hint={tr('只影响之后开始的运行；子任务单独设了的以子任务为准。')} onClose={onClose} footer={
+      <>
+        <button className="btn" onClick={onClose}>{tr('取消')}</button>
+        <button className="btn primary" disabled={saving || !!misfit} onClick={save}>{tr('保存')}</button>
+      </>
+    }>
+      <Field label="Agent">
+        <select className="input" aria-label="Agent" value={agent} onChange={(e) => setAgent(e.target.value)}>
+          <option value="">{tr('跟随项目 / 全局默认（{0}）', AGENTS[inherited.agent]?.name ?? inherited.agent)}</option>
+          {Object.entries(AGENTS).map(([k, v]) => <option key={k} value={k}>{v.name}</option>)}
+        </select>
+      </Field>
+      <Field label="Provider">
+        <select className="input" aria-label="Provider" value={providerId} onChange={(e) => setProviderId(e.target.value)}>
+          <option value="">{tr('跟随项目 / 全局默认（{0}）', providers.find((p) => p.id === inherited.providerId)?.name ?? tr('本机登录态'))}</option>
+          {providers.filter((p) => providerFits(p, effectiveAgent) || p.id === providerId).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+        {misfit && <p className="dim" role="alert">{tr('这个 Provider 不支持 {0}，请换一个。', AGENTS[effectiveAgent]?.name ?? effectiveAgent)}</p>}
+      </Field>
+    </Modal>
+  );
+}
+
+function OverviewTab({ d, reload, onBind }: TabProps & { onBind?: () => void }) {
   const ui = useUi();
   const { projects, providers, settings } = useData();
   const t = d.ticket;
@@ -541,8 +588,13 @@ function OverviewTab({ d, onBind }: { d: TicketDetail; onBind?: () => void }) {
   const first = projects.find((p) => p.id === t.projects[0]?.project_id);
   const agent = t.default_agent ?? first?.default_agent ?? settings.default_agent;
   const providerId = t.default_provider_id ?? first?.default_provider_id ?? settings.default_provider_id;
+  const [editingAgent, setEditingAgent] = useState(false);
   return (
     <div className="page ov">
+      {editingAgent && (
+        <TicketAgentDialog d={d} inherited={{ agent: first?.default_agent ?? settings.default_agent, providerId: first?.default_provider_id ?? settings.default_provider_id }}
+          onClose={() => setEditingAgent(false)} onSaved={async () => { setEditingAgent(false); await reload(); }} />
+      )}
       <div className="ov-main">
         <Questions d={d} />
         <SourceChanged d={d} />
@@ -719,11 +771,16 @@ function OverviewTab({ d, onBind }: { d: TicketDetail; onBind?: () => void }) {
             {t.finalized_version_id ? tr(' · 已定稿') : ''}
           </dd>
           <dt>{tr('默认 Agent')}</dt>
-          <dd>
+          <dd className="row">
             <AgentTag agent={agent} />
+            {!t.default_agent && <small className="dim">{tr('跟随默认')}</small>}
+            <button className="btn sm" onClick={() => setEditingAgent(true)}>{tr('更改')}</button>
           </dd>
           <dt>Provider</dt>
-          <dd>{providers.find((p) => p.id === providerId)?.name ?? tr('本机登录态')}</dd>
+          <dd>
+            {providers.find((p) => p.id === providerId)?.name ?? tr('本机登录态')}
+            {!t.default_provider_id && <small className="dim"> {tr('跟随默认')}</small>}
+          </dd>
           <dt>{tr('标签')}</dt>
           <dd>
             {t.labels.length ? (

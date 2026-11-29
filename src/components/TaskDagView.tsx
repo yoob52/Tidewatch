@@ -4,6 +4,7 @@ import { useData } from '../lib/data';
 import { tr } from '../lib/i18n';
 import { Icon } from '../lib/Icon';
 import { useStartTask } from '../lib/start';
+import { effortLevels } from '../lib/runOptions';
 import {
   AGENTS,
   Empty,
@@ -100,6 +101,7 @@ export function TaskDagView({
       budget_usd_override: selected.budget_usd_override ?? null,
       budget_tokens_override: selected.budget_tokens_override ?? null,
       stuck_minutes_override: selected.stuck_minutes_override ?? null,
+      reasoning_effort: selected.reasoning_effort ?? null,
     });
   }, [selected?.id, selected?.updated_at]);
 
@@ -206,6 +208,9 @@ export function TaskDagView({
   };
 
   const isBusy = selected ? selected.status === 'running' || selected.status === 'queued' : false;
+  const draftEffort = effortLevels(
+    draft?.agent ?? d.ticket.default_agent ?? projects.find((p) => p.id === draft?.project_id)?.default_agent ?? settings.default_agent,
+  );
   const saveSelected = async () => {
     if (!selected || !draft || isBusy) return;
     setSaving(true);
@@ -444,6 +449,22 @@ export function TaskDagView({
                   value={draft.model ?? ''}
                   onChange={(e) => setDraft({ ...draft, model: e.target.value || null })}
                 />
+              </div>
+              <div className="field-grp">
+                <label>{tr('思考程度')}</label>
+                <select
+                  className="input"
+                  disabled={isBusy || !draftEffort.length}
+                  value={draft.reasoning_effort && draftEffort.includes(draft.reasoning_effort) ? draft.reasoning_effort : ''}
+                  onChange={(e) => setDraft({ ...draft, reasoning_effort: e.target.value || null })}
+                >
+                  <option value="">{draftEffort.length ? tr('跟随 Agent 默认') : tr('此 Agent 不支持单独设置思考程度')}</option>
+                  {draftEffort.map((level) => (
+                    <option key={level} value={level}>
+                      {level}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div className="field-grp">
                 <label>{tr('权限档位')}</label>

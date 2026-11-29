@@ -974,6 +974,7 @@ fn mixed_prd_from_draft_through_review_split_api_doc_and_rework_to_done() {
                     model: Some("mock-split".into()),
                     ..Default::default()
                 },
+                ..Default::default()
             },
         )
         .unwrap();
@@ -2582,4 +2583,92 @@ fn project_list_counts_active_worktrees() {
     assert_eq!(count(), with_wt);
     let listed = projects::list(&lock(f.db())).unwrap();
     assert_eq!(listed[0].active_worktrees, with_wt);
+}
+
+/// 工单级运行可以单独换 Agent；工单的默认 Agent / Provider 任何状态都能改。
+#[test]
+fn ticket_run_agent_override_and_defaults() {
+    let f = fixture(2, None);
+    let (ticket, _) = f.mixed("换 Agent", "需求");
+    let config = f.engine.ticket_run_config(&ticket, "review").unwrap();
+    assert_eq!(config.agent, "mock");
+    // 换成本机没有装的 Agent：运行记下的是换过的那个
+    let run = f
+        .engine
+        .start_review_with(
+            &ticket,
+            true,
+            TicketRunOptions {
+                agent: Some("codex".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(run.agent, "codex");
+    f.wait_done(&run.id);
+    assert!(
+        tickets::set_agent_defaults(&lock(f.db()), &ticket, Some("nope".into()), None).is_err()
+    );
+    let t = tickets::set_agent_defaults(&lock(f.db()), &ticket, Some("claude_code".into()), None)
+        .unwrap();
+    assert_eq!(t.default_agent.as_deref(), Some("claude_code"));
+    assert_eq!(
+        f.engine.ticket_run_config(&ticket, "review").unwrap().agent,
+        "claude_code"
+    );
+    let t = tickets::set_agent_defaults(&lock(f.db()), &ticket, None, None).unwrap();
+    assert_eq!(t.default_agent, None);
+}
+
+/// 子任务保存的思考程度：没单独选时用它；换成不支持它的 Agent 时不用。
+#[test]
+fn task_saved_reasoning_effort() {
+    let f = fixture(2, None);
+    let (_, task) = f.bug("思考程度", "x", "medium");
+    let save = |agent: &str, effort: &str| {
+        let conn = lock(f.db());
+        let t = tasks::get(&conn, &task).unwrap();
+        tasks::update(
+            &conn,
+            &task,
+            tasks::TaskInput {
+                ticket_id: t.ticket_id.clone(),
+                kind: t.kind.clone(),
+                project_id: t.project_id.clone(),
+                title: t.title.clone(),
+                agent: Some(agent.into()),
+                reasoning_effort: Some(effort.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    save("codex", "xhigh");
+    assert_eq!(f.task(&task).reasoning_effort.as_deref(), Some("xhigh"));
+    let plan = f.engine.plan(&task, &StartOptions::default()).unwrap();
+    assert_eq!(plan.reasoning_effort.as_deref(), Some("xhigh"));
+    let picked = StartOptions {
+        runtime: RunOverrides {
+            reasoning_effort: Some("low".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(
+        f.engine
+            .plan(&task, &picked)
+            .unwrap()
+            .reasoning_effort
+            .as_deref(),
+        Some("low")
+    );
+    // Claude Code 没有 xhigh：保存的不用，也不报错
+    save("claude_code", "xhigh");
+    assert_eq!(
+        f.engine
+            .plan(&task, &StartOptions::default())
+            .unwrap()
+            .reasoning_effort,
+        None
+    );
 }

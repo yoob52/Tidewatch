@@ -17,6 +17,9 @@ pub struct Finalized {
 pub struct TicketRunOptions {
     pub runtime: RunOverrides,
     pub resume_run_id: Option<String>,
+    /// 这次运行换用的 Agent / Provider；不传跟随工单 → 项目 → 全局默认。
+    pub agent: Option<String>,
+    pub provider_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -24,6 +27,8 @@ pub struct TicketRunConfig {
     pub agent: String,
     pub provider_id: Option<String>,
     pub model: Option<String>,
+    /// 不选时会用的思考程度（子任务保存的那个）。
+    pub reasoning_effort: Option<String>,
     pub reusable_run: Option<TicketSessionSource>,
 }
 
@@ -136,12 +141,25 @@ fn ticket_project(conn: &rusqlite::Connection, ticket: &Ticket) -> Result<Projec
 }
 
 pub(super) fn plan_ticket_run(conn: &rusqlite::Connection, ticket: &Ticket) -> Result<TicketPlan> {
+    plan_ticket_run_with(conn, ticket, &TicketRunOptions::default())
+}
+
+fn plan_ticket_run_with(
+    conn: &rusqlite::Connection,
+    ticket: &Ticket,
+    options: &TicketRunOptions,
+) -> Result<TicketPlan> {
     let project = ticket_project(conn, ticket)?;
     let st = settings::get(conn)?;
-    let agent =
-        first([&ticket.default_agent, &project.default_agent]).unwrap_or(st.default_agent.clone());
+    let agent = first([
+        &options.agent,
+        &ticket.default_agent,
+        &project.default_agent,
+    ])
+    .unwrap_or(st.default_agent.clone());
     let kind = AgentKind::parse(&agent)?;
     let provider_id = first([
+        &options.provider_id,
         &ticket.default_provider_id,
         &project.default_provider_id,
         &st.default_provider_id,
@@ -184,7 +202,7 @@ fn configure_ticket_run(
     purpose: &str,
     options: &TicketRunOptions,
 ) -> Result<TicketPlan> {
-    let mut plan = plan_ticket_run(conn, ticket)?;
+    let mut plan = plan_ticket_run_with(conn, ticket, options)?;
     plan.reasoning_effort = options.runtime.effort(AgentKind::parse(&plan.agent)?)?;
     plan.model = first([&options.runtime.model, &plan.model]);
     if let Some(id) = &options.resume_run_id {
@@ -403,6 +421,7 @@ impl Engine {
             agent: plan.agent,
             provider_id: plan.provider_id,
             model: plan.model,
+            reasoning_effort: None,
             reusable_run,
         })
     }
@@ -802,6 +821,7 @@ impl Engine {
                     agent: plan.agent,
                     provider_id: plan.provider_id,
                     model: plan.model,
+                    reasoning_effort: plan.reasoning_effort,
                     reusable_run: None,
                 },
             });
