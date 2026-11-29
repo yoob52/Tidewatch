@@ -215,7 +215,7 @@ export function TaskDagView({
   };
 
   const forceStart = async (task: Task) => {
-    const run = await ui.attempt(api.taskStart(task.id, { ignore_deps: true }), tr('已强制提前启动子任务'));
+    const run = await startTask(task, undefined, { ignore_deps: true });
     if (run) {
       await reload();
       go('#/runs');
@@ -276,7 +276,12 @@ export function TaskDagView({
         </div>
         <div className="dag-stage">
           <div className="dag-board" style={{ width: layout.boardW, height: layout.boardH }}>
-            <svg className="dag-svg" viewBox={`0 0 ${layout.boardW} ${layout.boardH}`}>
+            <svg
+              className="dag-svg"
+              width={layout.boardW}
+              height={layout.boardH}
+              viewBox={`0 0 ${layout.boardW} ${layout.boardH}`}
+            >
               <defs>
                 <marker id="dag-arr-done" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                   <path d="M0 1 L10 5 L0 9 z" fill="var(--moss)" />
@@ -507,7 +512,7 @@ export function TaskDagView({
             </div>
 
             {(() => {
-              const g = effectiveGuard(draft, settings);
+              const g = effectiveGuard(selected, settings);
               return (
                 <div className="row dim mono" style={{ fontSize: 11, gap: 8, flexWrap: 'wrap' }}>
                   <span>

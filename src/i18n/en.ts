@@ -1261,7 +1261,6 @@ export const EN: Record<string, string> = {
   '本地 API 服务未启动': 'Local API server not running',
   '未启动': 'Offline',
   '已保存任务配置': 'Task configuration saved',
-  '已强制提前启动子任务': 'Subtask force-started',
   '还没有子任务节点': 'No subtask nodes yet',
   '定稿后让 AI 自动拆分子任务，或手动添加一个子任务以构建依赖拓扑图。': 'Let AI split subtasks after finalizing, or add one manually to build the dependency DAG.',
   '前往需求预审': 'Go to PRD Review',

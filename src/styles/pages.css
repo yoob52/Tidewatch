@@ -523,7 +523,7 @@ pre.plain.boxed{border:1px solid var(--line);border-radius:var(--r);background:v
 .sub-toolbar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--surface)}
 .dag-stage{flex:1;min-height:0;overflow:auto;position:relative;background-image:radial-gradient(var(--line) 1px,transparent 1px);background-size:18px 18px;background-color:var(--bg)}
 .dag-board{position:relative;min-width:100%;min-height:100%}
-.dag-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.dag-svg{position:absolute;top:0;left:0;pointer-events:none;overflow:visible}
 .dag-edge{fill:none;stroke:var(--ink-4);stroke-width:1.75;opacity:.75}
 .dag-edge.done{stroke:var(--moss);opacity:.9}
 .dag-edge.active{stroke:var(--tide);stroke-dasharray:6 4;opacity:1}

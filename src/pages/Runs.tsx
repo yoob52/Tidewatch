@@ -593,7 +593,7 @@ function TicketStageGrid({ switcher, onSingle }: { switcher: ReactNode; onSingle
   };
 
   const forceStart = async (task: Task) => {
-    const run = await ui.attempt(api.taskStart(task.id, { ignore_deps: true }), tr('已强制提前启动子任务'));
+    const run = await startTask(task, undefined, { ignore_deps: true });
     if (run) await Promise.all([reloadDetail(), reload()]);
   };
 
