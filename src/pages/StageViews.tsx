@@ -104,7 +104,7 @@ export function ReviewStagePage() {
       {(d, reload) => {
         const ver = d.versions[d.versions.length - 1]?.version ?? 1;
         const pendingIssues = d.issues.filter((i) => i.resolution === 'open' || i.resolution === 'pending_confirm').length;
-        const canBind = ['draft', 'human_review', 'finalized'].includes(d.ticket.status);
+        const canBind = !d.ticket.finalized_version_id && ['draft', 'human_review'].includes(d.ticket.status);
         return (
           <div className="stage-page">
             <StageSubhead
