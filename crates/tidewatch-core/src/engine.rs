@@ -1594,16 +1594,29 @@ impl Inner {
         );
         let mut fixing = false;
         if let Some(attempt) = auto_fix {
+            // 自动修复是同一轮的延续：Agent / Provider 没换时沿用这一轮的模型和思考程度
+            let same_agent = (|| -> Result<bool> {
+                let conn = lock(&self.db);
+                let task = tasks::get(&conn, &task_id)?;
+                let ticket = tickets::get(&conn, &task.ticket_id)?;
+                let plan = plan_run(&conn, &task, &ticket, &StartOptions::default())?;
+                Ok(plan.agent == run.agent && plan.provider_id == run.provider_id)
+            })()
+            .unwrap_or(false);
+            let runtime = if same_agent {
+                RunOverrides {
+                    model: run.model.clone(),
+                    reasoning_effort: run.reasoning_effort.clone(),
+                }
+            } else {
+                RunOverrides::default()
+            };
             let started = self.enqueue_task(
                 &task_id,
                 StartOptions {
                     instruction: Some(fin.failures_md.clone()),
                     auto_fix: Some(attempt),
-                    // 自动修复是同一轮的延续：沿用这一轮的模型和思考程度
-                    runtime: RunOverrides {
-                        model: run.model.clone(),
-                        reasoning_effort: run.reasoning_effort.clone(),
-                    },
+                    runtime,
                     ..Default::default()
                 },
             );
