@@ -256,25 +256,6 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
   const liveTickets = new Set(live.map((r) => r.ticket_id));
   const activeTickets = byRecent.filter((x) => ACTIVE_STAGES.includes(x.status) || liveTickets.has(x.id));
 
-  // 每个项目的活跃 worktree 数：优先读后端字段，否则按当前进行中工单/运行推算
-  const projectWorktrees = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const p of projects) {
-      if (typeof p.active_worktrees === 'number') {
-        counts.set(p.id, p.active_worktrees);
-      } else {
-        const activeForProj = tickets.reduce((acc, t) => {
-          if (t.tasks_running > 0 && t.projects.some((tp) => tp.project_id === p.id)) {
-            return acc + t.tasks_running;
-          }
-          return acc;
-        }, 0);
-        counts.set(p.id, activeForProj);
-      }
-    }
-    return counts;
-  }, [projects, tickets]);
-
   let view: ReactNode;
   switch (page) {
     case 'overview':
@@ -458,7 +439,7 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
               </a>
             ) : (
               projects.slice(0, 5).map((p) => {
-                const wt = projectWorktrees.get(p.id) ?? 0;
+                const wt = p.active_worktrees ?? 0;
                 return (
                   <a key={p.id} href={`#/projects/${p.id}`} className={`nav-item ${page === 'projects' && a === p.id ? 'on' : ''}`} title={p.local_path}>
                     <Icon name="folder" size={14} />

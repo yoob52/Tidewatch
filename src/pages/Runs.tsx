@@ -1,7 +1,7 @@
 import { tr } from '../lib/i18n';
 // 运行面板：单栏（左列表 + 右时间线）或四格并行；每轮运行都能直接追加指令
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, onEngine, type FollowupMode, type RunDetail, type RunEvent, type RunRow, type Task } from '../lib/api';
+import { api, effectiveGuard, onEngine, type FollowupMode, type RunDetail, type RunEvent, type RunRow, type Task } from '../lib/api';
 import { useActiveTicket } from '../lib/activeTicket';
 import { useData } from '../lib/data';
 import { useStartTask } from '../lib/start';
@@ -568,27 +568,33 @@ function TicketStageGrid({ switcher, onSingle }: { switcher: ReactNode; onSingle
   const [focusedPane, setFocusedPane] = useState(0);
   const [paused, setPaused] = useState(false);
 
+  useEffect(() => {
+    let stale = false;
+    api.schedulerStatus().then(
+      (s) => !stale && setPaused(s.paused),
+      () => undefined,
+    );
+    const off = onEngine((ev) => {
+      if (ev.type === 'scheduler') setPaused(ev.paused);
+    });
+    return () => {
+      stale = true;
+      off();
+    };
+  }, []);
+
   const togglePause = async () => {
     const next = !paused;
-    try {
-      if (next) await api.schedulerPause();
-      else await api.schedulerResume();
-      setPaused(next);
-      ui.toast(next ? tr('已暂停自动推流调度') : tr('已恢复自动推流调度'));
-    } catch {
-      setPaused(next);
-      ui.toast(next ? tr('已本地标记暂停（后端调度接口待接入）') : tr('已恢复推流状态'));
-    }
+    const res = await ui.attempt(
+      next ? api.schedulerPause() : api.schedulerResume(),
+      next ? tr('已暂停自动推流调度') : tr('已恢复自动推流调度'),
+    );
+    if (res) setPaused(res.paused);
   };
 
   const forceStart = async (task: Task) => {
-    try {
-      await api.taskStart(task.id, { ignore_deps: true });
-      ui.toast(tr('已强制提前启动子任务'));
-      await Promise.all([reloadDetail(), reload()]);
-    } catch (e) {
-      ui.toast(tr('强制启动失败（可能需要等待后端支持 ignore_deps）：{0}', String(e)));
-    }
+    const run = await ui.attempt(api.taskStart(task.id, { ignore_deps: true }), tr('已强制提前启动子任务'));
+    if (run) await Promise.all([reloadDetail(), reload()]);
   };
 
   if (!activeTicket) {
@@ -743,12 +749,18 @@ function TicketStageGrid({ switcher, onSingle }: { switcher: ReactNode; onSingle
                     {focusBtn}
                   </header>
                   <div className="stage-wait-body">
-                    <div className="row dim mono" style={{ fontSize: 11, gap: 10 }}>
-                      <span>{projectName(task.project_id)}</span>
-                      <span>{task.agent ? (AGENTS[task.agent]?.name ?? task.agent) : tr('默认 Agent')}</span>
-                      <span>{task.permission_profile ?? settings.default_permission}</span>
-                      {task.budget_usd_override != null && <span>≤ ${task.budget_usd_override}</span>}
-                    </div>
+                    {(() => {
+                      const g = effectiveGuard(task, settings);
+                      return (
+                        <div className="row dim mono" style={{ fontSize: 11, gap: 10, flexWrap: 'wrap' }}>
+                          <span>{projectName(task.project_id)}</span>
+                          <span>{task.agent ? (AGENTS[task.agent]?.name ?? task.agent) : tr('默认 Agent')}</span>
+                          <span>{task.permission_profile ?? settings.default_permission}</span>
+                          {g.budget_usd > 0 && <span>≤ ${g.budget_usd}</span>}
+                          {g.stuck_minutes > 0 && <span>Guard {g.stuck_minutes}m</span>}
+                        </div>
+                      );
+                    })()}
                     {depLabels.length > 0 ? (
                       <div className="stage-deps">
                         <div className="dim" style={{ fontSize: 11.5, marginBottom: 6 }}>

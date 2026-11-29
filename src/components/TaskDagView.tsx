@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, type Task, type TaskInput, type TicketDetail } from '../lib/api';
+import { api, effectiveGuard, type Task, type TaskInput, type TicketDetail } from '../lib/api';
 import { useData } from '../lib/data';
 import { tr } from '../lib/i18n';
 import { Icon } from '../lib/Icon';
@@ -50,7 +50,7 @@ export function TaskDagView({
   onOpenAdd?: () => void;
   onStartAll?: () => void;
 }) {
-  const { projects, providers } = useData();
+  const { projects, providers, settings } = useData();
   const ui = useUi();
   const startTask = useStartTask();
   const tasks = useMemo(() => d.tasks.filter((k) => k.status !== 'cancelled'), [d.tasks]);
@@ -98,6 +98,8 @@ export function TaskDagView({
       depends_on: [...selected.depends_on],
       api_doc_deps: [...(selected.api_doc_deps ?? [])],
       budget_usd_override: selected.budget_usd_override ?? null,
+      budget_tokens_override: selected.budget_tokens_override ?? null,
+      stuck_minutes_override: selected.stuck_minutes_override ?? null,
     });
   }, [selected?.id, selected?.updated_at]);
 
@@ -213,13 +215,10 @@ export function TaskDagView({
   };
 
   const forceStart = async (task: Task) => {
-    try {
-      const run = await api.taskStart(task.id, { ignore_deps: true });
-      ui.toast(tr('已强制提前启动子任务'));
+    const run = await ui.attempt(api.taskStart(task.id, { ignore_deps: true }), tr('已强制提前启动子任务'));
+    if (run) {
       await reload();
-      if (run) go('#/runs');
-    } catch (e) {
-      ui.toast(tr('强制启动失败（可能需要等待后端支持 ignore_deps）：{0}', String(e)));
+      go('#/runs');
     }
   };
 
@@ -461,23 +460,63 @@ export function TaskDagView({
 
             <div className="form-grid" style={{ gap: 8 }}>
               <div className="field-grp">
-                <label>{tr('Worktree 分支')}</label>
-                <input
-                  className="input mono"
-                  readOnly
-                  value={selected.branch ?? tr('启动后自动创建')}
-                />
-              </div>
-              <div className="field-grp">
                 <label>{tr('单任务预算 ($)')}</label>
                 <input
                   className="input mono"
-                  readOnly
-                  value={selected.budget_usd_override != null ? `$${selected.budget_usd_override}` : tr('跟随全局')}
-                  title={tr('单任务预算上限由后端策略控制')}
+                  type="number"
+                  min={0}
+                  step={0.5}
+                  disabled={isBusy}
+                  placeholder={settings.budget_usd_per_run > 0 ? `$${settings.budget_usd_per_run}` : tr('跟随全局')}
+                  value={draft.budget_usd_override ?? ''}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      budget_usd_override: e.target.value === '' ? null : Number(e.target.value),
+                    })
+                  }
+                />
+              </div>
+              <div className="field-grp">
+                <label>{tr('卡住超时 (分钟)')}</label>
+                <input
+                  className="input mono"
+                  type="number"
+                  min={0}
+                  step={1}
+                  disabled={isBusy}
+                  placeholder={settings.stuck_minutes > 0 ? `${settings.stuck_minutes}m` : tr('跟随全局')}
+                  value={draft.stuck_minutes_override ?? ''}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      stuck_minutes_override: e.target.value === '' ? null : Number(e.target.value),
+                    })
+                  }
                 />
               </div>
             </div>
+
+            <div className="field-grp">
+              <label>{tr('Worktree 分支')}</label>
+              <input
+                className="input mono"
+                readOnly
+                value={selected.branch ?? tr('启动后自动创建')}
+              />
+            </div>
+
+            {(() => {
+              const g = effectiveGuard(draft, settings);
+              return (
+                <div className="row dim mono" style={{ fontSize: 11, gap: 8, flexWrap: 'wrap' }}>
+                  <span>
+                    Guard: {g.budget_usd > 0 ? `$${g.budget_usd}` : tr('不限预算')} ·{' '}
+                    {g.stuck_minutes > 0 ? `${g.stuck_minutes}m` : tr('不限超时')}
+                  </span>
+                </div>
+              );
+            })()}
 
             {selected.depends_on.length > 0 && (
               <div className="field-grp">
