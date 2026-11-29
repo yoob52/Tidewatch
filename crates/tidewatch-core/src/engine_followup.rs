@@ -134,8 +134,17 @@ impl Inner {
             );
             return;
         }
+        // 强制提前启动的那轮，追加指令的下一轮同样不等依赖
+        let ignore_deps = lock(&self.db)
+            .query_row(
+                "SELECT ignore_deps FROM run WHERE id = ?1",
+                [&run.id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false);
         let opts = StartOptions {
             instruction: Some(list.join("\n\n")),
+            ignore_deps,
             ..Default::default()
         };
         if let Err(e) = self.enqueue_task(task_id, opts) {
