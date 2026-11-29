@@ -56,6 +56,8 @@ trash:'<path d="M2.8 4.2h10.4M6.2 4.2V2.6h3.6v1.6M4.2 4.2l.6 9.2h6.4l.6-9.2M6.8 
 star:'<path d="M8 2.2l1.8 3.7 4 .6-2.9 2.8.7 4L8 11.4l-3.6 1.9.7-4-2.9-2.8 4-.6z"/>',
 wave:'<path d="M1.5 5c1.5-2 3-2 4.5 0s3 2 4.5 0 3-2 4 0"/><path d="M1.5 8.5c1.5-2 3-2 4.5 0s3 2 4.5 0 3-2 4 0"/><path d="M1.5 12c1.5-2 3-2 4.5 0s3 2 4.5 0 3-2 4 0" opacity=".55"/>',
 drag:'<circle cx="6" cy="4" r=".8"/><circle cx="10" cy="4" r=".8"/><circle cx="6" cy="8" r=".8"/><circle cx="10" cy="8" r=".8"/><circle cx="6" cy="12" r=".8"/><circle cx="10" cy="12" r=".8"/>',
+dag:'<circle cx="3.2" cy="8" r="1.7"/><circle cx="12.8" cy="4.2" r="1.7"/><circle cx="12.8" cy="11.8" r="1.7"/><path d="M4.8 7.3L11.2 4.8M4.8 8.7L11.2 11.2"/>',
+pause:'<rect x="4" y="3.2" width="2.6" height="9.6" rx=".7"/><rect x="9.4" y="3.2" width="2.6" height="9.6" rx=".7"/>',
 } as const;
 
 export type IconName = keyof typeof ICONS;

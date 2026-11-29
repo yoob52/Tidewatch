@@ -483,3 +483,72 @@ pre.plain.boxed{border:1px solid var(--line);border-radius:var(--r);background:v
 .sk-target .mono{font-size:11px;margin-left:auto}
 .sk-files{font-size:11px;margin:10px 0 6px}
 .sk-md{border:1px solid var(--line);border-radius:var(--r);padding:10px 14px;max-height:42vh;overflow:auto;background:var(--raised)}
+
+/* 决策总览 (Overview) */
+.ov-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}
+.ov-kpi{padding:14px 16px;display:flex;flex-direction:column;gap:4px}
+.ov-kpi-label{font-size:11.5px;color:var(--ink-3)}
+.ov-kpi-val{font-size:24px;font-weight:700;letter-spacing:-.5px;line-height:1.15}
+.ov-kpi-sub{font-size:11px;color:var(--ink-3)}
+.ov-gate{margin-bottom:16px;padding:13px 16px;border-radius:var(--r-lg);border:1px solid color-mix(in srgb,var(--amber) 40%,var(--line));background:color-mix(in srgb,var(--amber) 7%,var(--surface));display:flex;flex-direction:column;gap:10px}
+.ov-gate-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ov-gate-list{display:flex;flex-direction:column;gap:8px}
+.ov-gate-item{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 12px;border-radius:var(--r);background:var(--surface);border:1px solid var(--line)}
+.ov-grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(300px,.95fr);gap:14px;align-items:start}
+.ov-panel{padding:14px 16px;display:flex;flex-direction:column;gap:12px}
+.ov-panel-head{display:flex;align-items:center;gap:8px}
+.ov-tickets{display:flex;flex-direction:column;gap:8px}
+.ov-ticket{padding:11px 13px;border-radius:var(--r);border:1px solid var(--line);background:var(--raised);cursor:pointer;transition:border-color .12s,background .12s;display:flex;flex-direction:column;gap:6px}
+.ov-ticket:hover{border-color:var(--line-2);background:var(--wash)}
+.ov-ticket.active{border-color:var(--tide);background:color-mix(in srgb,var(--tide) 6%,var(--surface))}
+.ov-ticket-title{font-size:13px;font-weight:600;color:var(--ink);line-height:1.35}
+.ov-link{font-size:11.5px;color:var(--tide-ink)}
+.ov-link:hover{text-decoration:underline}
+.ov-runs{display:flex;flex-direction:column;gap:8px}
+.ov-run{padding:10px 12px;border-radius:var(--r);border:1px solid var(--line);background:var(--raised);cursor:pointer;transition:border-color .12s,background .12s}
+.ov-run:hover{border-color:var(--line-2);background:var(--wash)}
+.live-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--tide);margin-right:4px}
+@media (max-width:980px){.ov-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.ov-grid{grid-template-columns:1fr}}
+
+/* 一级空间阶段壳 (Review / DAG / Accept) */
+.stage-page{height:100%;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.stage-subhead{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--surface)}
+.stage-body{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.stage-body>.rv,.stage-body>.acc,.stage-body>.dag-shell{flex:1;min-height:0}
+.stage-body>.page{flex:1;min-height:0}
+
+/* 任务拆解 DAG 画布 & 检查器 */
+.dag-shell{display:grid;grid-template-columns:minmax(0,1fr) 336px;height:100%;min-height:0;overflow:hidden}
+.dag-wrap{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.sub-toolbar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--surface)}
+.dag-stage{flex:1;min-height:0;overflow:auto;position:relative;background-image:radial-gradient(var(--line) 1px,transparent 1px);background-size:18px 18px;background-color:var(--bg)}
+.dag-board{position:relative;min-width:100%;min-height:100%}
+.dag-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.dag-edge{fill:none;stroke:var(--ink-4);stroke-width:1.75;opacity:.75}
+.dag-edge.done{stroke:var(--moss);opacity:.9}
+.dag-edge.active{stroke:var(--tide);stroke-dasharray:6 4;opacity:1}
+.dag-node{position:absolute;padding:11px 12px;border-radius:var(--r-lg);background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow-sm);cursor:pointer;display:flex;flex-direction:column;gap:6px;transition:border-color .14s,box-shadow .14s,transform .14s}
+.dag-node:hover{border-color:var(--line-2);transform:translateY(-1px)}
+.dag-node.selected{border-color:var(--tide);box-shadow:0 0 0 2px var(--tide-wash),var(--shadow-sm)}
+.dag-node.running{border-left:3px solid var(--tide)}
+.dag-node.done{border-left:3px solid var(--moss)}
+.dag-node.failed{border-left:3px solid var(--cinnabar)}
+.dag-node.waiting{border-left:3px solid var(--amber)}
+.dag-node-top{display:flex;align-items:center;gap:6px}
+.dag-node-title{font-size:12.5px;font-weight:600;color:var(--ink);line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.dag-node-meta{font-size:10.5px;color:var(--ink-3)}
+.dag-node-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:auto;padding-top:6px;border-top:1px solid var(--line);font-size:10.5px;color:var(--ink-3)}
+.dag-insp{display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--line);background:var(--surface)}
+.insp-body{flex:1;min-height:0;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:11px}
+.field-grp{display:flex;flex-direction:column;gap:5px}
+.field-grp>label{font-size:11px;font-weight:600;color:var(--ink-3)}
+.dag-dep-picks{display:flex;flex-direction:column;gap:5px}
+.dag-dep-chip{display:flex;align-items:center;gap:6px;padding:6px 9px;border-radius:var(--r);border:1px solid var(--line);background:var(--raised);color:var(--ink-2);font-size:11.5px;text-align:left;cursor:pointer}
+.dag-dep-chip.on{border-color:var(--tide);background:var(--tide-wash);color:var(--ink)}
+.dag-ctx-box{padding:9px 11px;font-size:11px;line-height:1.6;color:var(--ink-2);background:var(--raised)}
+@media (max-width:960px){.dag-shell{grid-template-columns:1fr;grid-template-rows:minmax(320px,1fr) auto}.dag-insp{border-left:0;border-top:1px solid var(--line);max-height:48vh}}
+
+/* 并发舞台等待依赖槽位 */
+.stage-wait .rmain{background:color-mix(in srgb,var(--amber) 3%,var(--surface))}
+.stage-wait-body{flex:1;padding:14px 16px;display:flex;flex-direction:column;gap:12px;overflow:auto}
+.stage-deps{padding:10px 12px;border-radius:var(--r);border:1px dashed var(--line-2);background:var(--raised)}

@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Icon } from './lib/Icon';
 import type { IconName } from './lib/icons';
-import { api, type Detection, type SystemInfo, type TicketSummary } from './lib/api';
+import { api, type ApiStatus, type Detection, type SystemInfo, type TicketSummary } from './lib/api';
+import { ActiveTicketProvider, useActiveTicket } from './lib/activeTicket';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { lang, tr } from './lib/i18n';
 import { DataProvider, useData } from './lib/data';
 import { UpdateButton } from './lib/UpdateButton';
 import { STAGE_NAME, UiProvider, fmtCost, fmtDur, go, runActive, runSeconds, runTitle, switchLang, useNow, useUi } from './lib/ui';
+import { OverviewPage } from './pages/Overview';
+import { ReviewStagePage, DagStagePage, AcceptStagePage } from './pages/StageViews';
 import { BoardPage } from './pages/Board';
 import { TicketsPage } from './pages/Tickets';
 import { NewTicketPage } from './pages/NewTicket';
@@ -27,16 +30,20 @@ interface Route {
 }
 
 function parseHash(): Route {
-  const [path] = (window.location.hash.slice(2) || 'board').split('?');
+  const [path] = (window.location.hash.slice(2) || 'overview').split('?');
   const [page, a, b] = path.split('/').map(decodeURIComponent);
-  return { page: page || 'board', a, b };
+  return { page: page || 'overview', a, b };
 }
 
 const TITLES: Record<string, string> = {
+  overview: tr('决策总览'),
+  runs: tr('并发舞台'),
+  review: tr('需求预审'),
+  dag: tr('任务拆解'),
+  accept: tr('差异验收'),
   board: tr('看板'),
   tickets: tr('工单'),
   new: tr('新建工单'),
-  runs: tr('运行'),
   projects: tr('项目'),
   providers: 'Provider',
   skills: tr('Skill 市场'),
@@ -45,8 +52,15 @@ const TITLES: Record<string, string> = {
 };
 
 const WORKBENCH_PAGES: { id: string; icon: IconName }[] = [
-  { id: 'board', icon: 'board' },
+  { id: 'overview', icon: 'board' },
   { id: 'runs', icon: 'zap' },
+  { id: 'review', icon: 'file' },
+  { id: 'dag', icon: 'dag' },
+  { id: 'accept', icon: 'check' },
+];
+
+const SECONDARY_PAGES: { id: string; icon: IconName }[] = [
+  { id: 'board', icon: 'grid' },
   { id: 'tickets', icon: 'list' },
 ];
 
@@ -58,7 +72,43 @@ const CONFIG_PAGES: { id: string; icon: IconName }[] = [
   { id: 'settings', icon: 'gear' },
 ];
 
-const ALL_PAGES = [...WORKBENCH_PAGES, ...CONFIG_PAGES];
+const ALL_PAGES = [...WORKBENCH_PAGES, ...SECONDARY_PAGES, ...CONFIG_PAGES];
+
+const PIPELINE_STEPS: { id: 'review' | 'dag' | 'runs' | 'accept'; num: string; label: string }[] = [
+  { id: 'review', num: '01', label: tr('需求预审') },
+  { id: 'dag', num: '02', label: tr('任务拆解') },
+  { id: 'runs', num: '03', label: tr('并发舞台') },
+  { id: 'accept', num: '04', label: tr('差异验收') },
+];
+
+function stepState(t: TicketSummary | null, step: 'review' | 'dag' | 'runs' | 'accept'): 'done' | 'gate' | 'active' | 'idle' {
+  if (!t) return 'idle';
+  const s = t.status;
+  if (step === 'review') {
+    if (s === 'human_review') return 'gate';
+    if (s === 'ai_review' || s === 'draft') return 'active';
+    return 'done';
+  }
+  if (step === 'dag') {
+    if (s === 'draft' || s === 'ai_review' || s === 'human_review') return 'idle';
+    if (s === 'finalized') return 'active';
+    return 'done';
+  }
+  if (step === 'runs') {
+    if (s === 'developing' || t.tasks_running > 0) return 'active';
+    if (s === 'acceptance' || s === 'done') return 'done';
+    return 'idle';
+  }
+  if (s === 'acceptance') return 'gate';
+  if (s === 'done') return 'done';
+  return 'idle';
+}
+
+function shortVersion(v: string | null): string {
+  if (!v) return '';
+  const m = v.match(/\d+\.\d+(?:\.\d+)?/);
+  return m ? `v${m[0]}` : '';
+}
 
 /** 还在流程里、没走完的工单：侧栏的「进行中」。 */
 const ACTIVE_STAGES = ['ai_review', 'human_review', 'developing', 'acceptance'];
@@ -136,18 +186,28 @@ function Palette({ tickets, onClose }: { tickets: TicketSummary[]; onClose: () =
 
 function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setTheme: (t: Theme) => void }) {
   const { tickets, runs, projects, providers, settings, stats } = useData();
+  const { activeTicket, setActiveTicketKey } = useActiveTicket();
   const [agents, setAgents] = useState<Detection[]>([]);
+  const [apiStatus, setApiStatus] = useState<ApiStatus | null>(null);
   const [sys, setSys] = useState<SystemInfo | null>(null);
   const [narrow, setNarrow] = useState(() => localStorage.getItem('tw-explorer') === 'off');
   const [palette, setPalette] = useState(false);
   // 打开设置页和窗口重新获得焦点时都重新检测：用户可能刚装完 Agent
   const onSettings = route.page === 'settings';
   useEffect(() => {
-    const detect = () => void api.detectAgents().then(setAgents, () => setAgents([]));
+    const detect = () => {
+      void api.detectAgents().then(setAgents, () => setAgents([]));
+      void api.apiStatus().then(setApiStatus, () => setApiStatus(null));
+    };
     detect();
     window.addEventListener('focus', detect);
     return () => window.removeEventListener('focus', detect);
   }, [onSettings]);
+  useEffect(() => {
+    if (route.page === 'ticket' && route.a) {
+      setActiveTicketKey(route.a);
+    }
+  }, [route.page, route.a, setActiveTicketKey]);
   useEffect(() => {
     void api.systemInfo().then(setSys, () => setSys(null));
   }, []);
@@ -188,16 +248,50 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
   const ratio = Math.min(100, Math.round((running / limit) * 100));
 
   const { page, a, b } = route;
-  const active = page === 'ticket' ? 'tickets' : page === 'new' ? 'board' : TITLES[page] ? page : 'board';
+  const active = page === 'ticket' ? 'tickets' : page === 'new' ? 'overview' : TITLES[page] ? page : 'overview';
   const ticket = page === 'ticket' ? tickets.find((x) => x.key === a) : undefined;
-  const title = page === 'ticket' ? (a ?? tr('工单')) : (TITLES[page] ?? tr('看板'));
+  const title = page === 'ticket' ? (a ?? tr('工单')) : (TITLES[page] ?? tr('决策总览'));
 
   const byRecent = [...tickets].sort((x, y) => y.updated_at.localeCompare(x.updated_at));
   const liveTickets = new Set(live.map((r) => r.ticket_id));
   const activeTickets = byRecent.filter((x) => ACTIVE_STAGES.includes(x.status) || liveTickets.has(x.id));
 
+  // 每个项目的活跃 worktree 数：优先读后端字段，否则按当前进行中工单/运行推算
+  const projectWorktrees = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of projects) {
+      if (typeof p.active_worktrees === 'number') {
+        counts.set(p.id, p.active_worktrees);
+      } else {
+        const activeForProj = tickets.reduce((acc, t) => {
+          if (t.tasks_running > 0 && t.projects.some((tp) => tp.project_id === p.id)) {
+            return acc + t.tasks_running;
+          }
+          return acc;
+        }, 0);
+        counts.set(p.id, activeForProj);
+      }
+    }
+    return counts;
+  }, [projects, tickets]);
+
   let view: ReactNode;
   switch (page) {
+    case 'overview':
+      view = <OverviewPage />;
+      break;
+    case 'review':
+      view = <ReviewStagePage />;
+      break;
+    case 'dag':
+      view = <DagStagePage />;
+      break;
+    case 'accept':
+      view = <AcceptStagePage />;
+      break;
+    case 'board':
+      view = <BoardPage />;
+      break;
     case 'tickets':
       view = <TicketsPage />;
       break;
@@ -226,7 +320,7 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
       view = <SettingsPage theme={theme} setTheme={setTheme} agents={agents} />;
       break;
     default:
-      view = <BoardPage />;
+      view = <OverviewPage />;
   }
 
   return (
@@ -236,7 +330,7 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
           <button className="iconbtn" onClick={() => setNarrow((v) => !v)} title={narrow ? tr('展开资源栏') : tr('收起资源栏')}>
             <Icon name="panel" size={15} />
           </button>
-          <a className="brand" href="#/board">
+          <a className="brand" href="#/overview">
             <span className="mark">
               <Icon name="wave" size={16} />
             </span>
@@ -299,12 +393,25 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
             <a key={p.id} href={`#/${p.id}`} className={`nav-item ${active === p.id ? 'on' : ''}`} title={TITLES[p.id]}>
               <Icon name={p.icon} size={15} />
               <span className="t">{TITLES[p.id]}</span>
-              {p.id === 'board' && mine > 0 && <span className="nav-badge hot">{mine}</span>}
+              {p.id === 'overview' && mine > 0 && <span className="nav-badge hot">{mine}</span>}
               {p.id === 'runs' && running > 0 && (
                 <span className="nav-badge live">
                   {running}/{limit}
                 </span>
               )}
+              {p.id === 'review' && (activeTicket?.issues_open ?? 0) > 0 && (
+                <span className="nav-badge hot">{activeTicket?.issues_open}</span>
+              )}
+              {p.id === 'dag' && (activeTicket?.tasks_total ?? 0) > 0 && (
+                <span className="m">{activeTicket?.tasks_total}</span>
+              )}
+              {p.id === 'accept' && activeTicket?.status === 'acceptance' && <span className="nav-badge hot">!</span>}
+            </a>
+          ))}
+          {SECONDARY_PAGES.map((p) => (
+            <a key={p.id} href={`#/${p.id}`} className={`nav-item ${active === p.id ? 'on' : ''}`} title={TITLES[p.id]}>
+              <Icon name={p.icon} size={15} />
+              <span className="t">{TITLES[p.id]}</span>
             </a>
           ))}
 
@@ -350,13 +457,22 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
                 <span className="t">{tr('添加第一个项目')}</span>
               </a>
             ) : (
-              projects.slice(0, 5).map((p) => (
-                <a key={p.id} href={`#/projects/${p.id}`} className={`nav-item ${page === 'projects' && a === p.id ? 'on' : ''}`} title={p.local_path}>
-                  <Icon name="folder" size={14} />
-                  <span className="t">{p.name}</span>
-                  <span className="m">{p.default_branch}</span>
-                </a>
-              ))
+              projects.slice(0, 5).map((p) => {
+                const wt = projectWorktrees.get(p.id) ?? 0;
+                return (
+                  <a key={p.id} href={`#/projects/${p.id}`} className={`nav-item ${page === 'projects' && a === p.id ? 'on' : ''}`} title={p.local_path}>
+                    <Icon name="folder" size={14} />
+                    <span className="t">{p.name}</span>
+                    {wt > 0 ? (
+                      <span className="nav-badge live" title={tr('{0} 个活跃 worktree', wt)}>
+                        {wt} wt
+                      </span>
+                    ) : (
+                      <span className="m">{p.default_branch}</span>
+                    )}
+                  </a>
+                );
+              })
             )}
           </div>
 
@@ -401,22 +517,49 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
       <div className="canvas-wrap">
         <div className="main">
           <header className="top">
-            {page === 'ticket' && (
-              <span className="crumb">
-                <a href="#/tickets">{tr('工单')}</a>
-                <Icon name="right" size={11} />
-              </span>
+            {tickets.length > 0 ? (
+              <div className="mission-pill" title={tr('切换当前工作台工单上下文')}>
+                <span className="mission-dot" />
+                <select
+                  aria-label={tr('当前工单')}
+                  value={activeTicket?.key ?? ''}
+                  onChange={(e) => {
+                    if (e.target.value) setActiveTicketKey(e.target.value);
+                  }}
+                >
+                  {byRecent.map((x) => (
+                    <option key={x.id} value={x.key}>
+                      {x.key} · {x.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <h1>{title}</h1>
             )}
-            {page === 'new' && (
-              <span className="crumb">
-                <a href="#/board">{tr('看板')}</a>
-                <Icon name="right" size={11} />
-              </span>
-            )}
-            <h1>{title}</h1>
-            {ticket && <span className="sub">{ticket.title}</span>}
+            <nav className="pipeline-rail" aria-label={tr('四阶段流水线')}>
+              {PIPELINE_STEPS.map((st, idx) => {
+                const state = stepState(activeTicket, st.id);
+                const isCur = page === st.id;
+                return (
+                  <span className="pipe-wrap" key={st.id}>
+                    {idx > 0 && <span className="pipe-sep">›</span>}
+                    <a href={`#/${st.id}`} className={`pipe-step ${isCur ? 'on' : ''} st-${state}`}>
+                      <i className={`pipe-dot ${state}`} />
+                      <span className="mono">{st.num}</span>
+                      <span>{st.label}</span>
+                    </a>
+                  </span>
+                );
+              })}
+            </nav>
             <span className="spacer" />
-            <a className="runchip" href="#/runs" title={tr('打开运行面板')}>
+            {page === 'ticket' && ticket && (
+              <span className="sub ell" style={{ maxWidth: 200 }}>
+                {ticket.key} · {ticket.title}
+              </span>
+            )}
+            <a className="runchip" href="#/runs" title={tr('打开并发舞台')}>
               {running > 0 && <span className="pulse" />}
               {tr('运行中')}{' '}
               <b>
@@ -444,13 +587,29 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
         <a className="env" href="#/settings" title={tr('环境检测，点击查看详情')}>
           {agents
             .filter((d) => d.kind !== 'mock')
-            .map((d) => (
-              <span key={d.kind} className={d.installed ? '' : 'off'} title={d.installed ? (d.version ?? tr('已安装')) : tr('未安装，或不在 PATH 里')}>
-                <i />
-                {d.kind === 'claude_code' ? 'claude' : d.kind}
-              </span>
-            ))}
+            .map((d) => {
+              const ver = shortVersion(d.version);
+              return (
+                <span key={d.kind} className={d.installed ? '' : 'off'} title={d.installed ? (d.version ?? tr('已安装')) : tr('未安装，或不在 PATH 里')}>
+                  <i />
+                  {d.kind === 'claude_code' ? 'claude' : d.kind}
+                  {d.installed && ver ? ` ${ver}` : ''}
+                </span>
+              );
+            })}
         </a>
+        {apiStatus && (
+          <a
+            href="#/settings"
+            className={`env-api ${apiStatus.running ? 'on' : ''}`}
+            title={apiStatus.running ? tr('本地 MCP / REST API 服务已启动') : tr('本地 API 服务未启动')}
+          >
+            <i />
+            <span>
+              MCP/REST {apiStatus.running && apiStatus.port ? `:${apiStatus.port}` : tr('未启动')}
+            </span>
+          </a>
+        )}
         <span className="spacer" />
         <a href="#/runs">
           {running > 0 && <span className="pulse" />}
@@ -485,7 +644,9 @@ export function App() {
   return (
     <UiProvider>
       <DataProvider>
-        <Shell route={route} theme={theme} setTheme={setTheme} />
+        <ActiveTicketProvider>
+          <Shell route={route} theme={theme} setTheme={setTheme} />
+        </ActiveTicketProvider>
       </DataProvider>
     </UiProvider>
   );
