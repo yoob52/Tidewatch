@@ -617,7 +617,7 @@ function TicketStageGrid({ switcher, onSingle }: { switcher: ReactNode; onSingle
   const slots: (Task | null)[] = [0, 1, 2, 3].map((i) => ordered[i] ?? null);
   const runsByTask = new Map<string, string>();
   for (const r of detail?.runs ?? []) {
-    if (r.task_id && !runsByTask.has(r.task_id)) runsByTask.set(r.task_id, r.id);
+    if (r.task_id) runsByTask.set(r.task_id, r.id);
   }
   const runningCount = tasks.filter((k) => k.status === 'running' || k.status === 'queued').length;
   const reviewCount = tasks.filter((k) => k.status === 'review').length;
@@ -896,6 +896,7 @@ export function RunsPage({ id }: { id?: string }) {
   const setLayout = (l: Layout) => {
     localStorage.setItem(LAYOUT_KEY, l);
     setLayoutState(l);
+    if (l === 'stage' && id) go('#/runs');
   };
   const now = useNow(runs.some((r) => runActive(r.status)));
   const switcher = <LayoutSwitch layout={layout} set={setLayout} />;
@@ -905,9 +906,15 @@ export function RunsPage({ id }: { id?: string }) {
   const runId = id ?? runs[0]?.id;
   if (!runId)
     return (
-      <div className="page">
-        <div className="card">
-          <Empty icon="runs" title={tr('还没有运行')} body={tr('在工单的「子任务」页开始一个子任务，运行会出现在这里。')} />
+      <div className="page flush runs grid4">
+        <div className="g4-bar">
+          {switcher}
+          <b>{tr('运行')}</b>
+        </div>
+        <div className="page">
+          <div className="card">
+            <Empty icon="runs" title={tr('还没有运行')} body={tr('在工单的「子任务」页开始一个子任务，运行会出现在这里。')} />
+          </div>
         </div>
       </div>
     );
