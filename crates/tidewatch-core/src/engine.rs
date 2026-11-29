@@ -929,6 +929,23 @@ fn first<'a>(candidates: impl IntoIterator<Item = &'a Option<String>>) -> Option
         .find_map(|c| c.clone().filter(|s| !s.trim().is_empty()))
 }
 
+fn inherited_provider<'a>(
+    conn: &rusqlite::Connection,
+    kind: AgentKind,
+    candidates: impl IntoIterator<Item = &'a Option<String>>,
+) -> Result<Option<providers::Provider>> {
+    for id in candidates.into_iter().flatten() {
+        if id.trim().is_empty() {
+            continue;
+        }
+        let p = providers::get(conn, id)?;
+        if p.config()?.protocol.supports(kind) {
+            return Ok(Some(p));
+        }
+    }
+    Ok(None)
+}
+
 fn last_rejection_note(
     conn: &rusqlite::Connection,
     ticket_id: &str,
@@ -960,20 +977,25 @@ fn plan_run(
     let agent = first([&task.agent, &ticket.default_agent, &project.default_agent])
         .unwrap_or(st.default_agent.clone());
     let kind = AgentKind::parse(&agent)?;
-    let provider_id = first([
-        &task.provider_id,
-        &ticket.default_provider_id,
-        &project.default_provider_id,
-        &st.default_provider_id,
-    ]);
-    let provider = provider_id
-        .as_deref()
-        .map(|id| providers::get(conn, id))
-        .transpose()?;
-    if let Some(p) = &provider {
-        // 协议不匹配现在就报，不等排到了才失败
-        crate::provider::inject(kind, &p.config()?, None)?;
-    }
+    let provider = match first([&task.provider_id]) {
+        Some(id) => {
+            let p = providers::get(conn, &id)?;
+            // 子任务自己选的 Provider 不配：现在就报，不等排到了才失败
+            crate::provider::inject(kind, &p.config()?, None)?;
+            Some(p)
+        }
+        // 继承来的 Provider 是给上一层的 Agent 选的：给不了这个 Agent 就看下一层，都不行用本机登录态
+        None => inherited_provider(
+            conn,
+            kind,
+            [
+                &ticket.default_provider_id,
+                &project.default_provider_id,
+                &st.default_provider_id,
+            ],
+        )?,
+    };
+    let provider_id = provider.as_ref().map(|p| p.id.clone());
     let model = first([&opts.runtime.model, &task.model])
         .or_else(|| provider.as_ref().and_then(|p| p.default_model.clone()));
     let reasoning_effort = opts.runtime.effort_or(kind, &task.reasoning_effort)?;
