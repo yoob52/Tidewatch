@@ -20,6 +20,12 @@ export function providerFits(p: Provider, agent: string): boolean {
   return false;
 }
 
+/** 这次选的（或默认的）Provider 给不了这次的 Agent：不能开始。 */
+export function runPickMisfit(config: TicketRunConfig, providers: Provider[], value: TicketRunOptions): boolean {
+  const provider = providers.find((p) => p.id === (value.provider_id ?? config.provider_id));
+  return !!provider && !providerFits(provider, value.agent ?? config.agent);
+}
+
 export function RunOptionsFields({ config, providers, value, onChange, pickAgent }: {
   config: TicketRunConfig;
   providers: Provider[];
@@ -101,7 +107,7 @@ function RunOptionsDialog({ config, providers, title, pickAgent, finish }: {
     <Modal title={title} width={480} onClose={() => finish(null)} footer={
       <>
         <button className="btn" onClick={() => finish(null)}>{tr('取消')}</button>
-        <button className="btn primary" onClick={() => finish(options)}>{tr('确定')}</button>
+        <button className="btn primary" disabled={runPickMisfit(config, providers, options)} onClick={() => finish(options)}>{tr('确定')}</button>
       </>
     }>
       <RunOptionsFields config={config} providers={providers} value={options} onChange={setOptions} pickAgent={pickAgent} />
