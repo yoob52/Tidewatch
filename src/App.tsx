@@ -6,7 +6,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { lang, tr } from './lib/i18n';
 import { DataProvider, useData } from './lib/data';
 import { UpdateButton } from './lib/UpdateButton';
-import { STAGE_NAME, UiProvider, fmtAgo, fmtCost, fmtDur, go, runActive, runSeconds, runTitle, switchLang, useNow, useUi } from './lib/ui';
+import { STAGE_NAME, UiProvider, fmtCost, fmtDur, go, runActive, runSeconds, runTitle, switchLang, useNow, useUi } from './lib/ui';
 import { BoardPage } from './pages/Board';
 import { TicketsPage } from './pages/Tickets';
 import { NewTicketPage } from './pages/NewTicket';
@@ -44,10 +44,13 @@ const TITLES: Record<string, string> = {
   settings: tr('设置'),
 };
 
-const PAGES: { id: string; icon: IconName }[] = [
+const WORKBENCH_PAGES: { id: string; icon: IconName }[] = [
   { id: 'board', icon: 'board' },
-  { id: 'tickets', icon: 'list' },
   { id: 'runs', icon: 'zap' },
+  { id: 'tickets', icon: 'list' },
+];
+
+const CONFIG_PAGES: { id: string; icon: IconName }[] = [
   { id: 'projects', icon: 'folder' },
   { id: 'providers', icon: 'plug' },
   { id: 'skills', icon: 'puzzle' },
@@ -55,21 +58,11 @@ const PAGES: { id: string; icon: IconName }[] = [
   { id: 'settings', icon: 'gear' },
 ];
 
-/** 还在流程里、没走完的工单：资源栏的「进行中」。 */
+const ALL_PAGES = [...WORKBENCH_PAGES, ...CONFIG_PAGES];
+
+/** 还在流程里、没走完的工单：侧栏的「进行中」。 */
 const ACTIVE_STAGES = ['ai_review', 'human_review', 'developing', 'acceptance'];
 const MINE_STAGES = ['human_review', 'acceptance'];
-
-function Wave({ level }: { level: number }) {
-  const y = 30 - level * 22;
-  const w = 'q15 -5 30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0';
-  return (
-    <svg viewBox="0 0 230 34" preserveAspectRatio="none">
-      <line className="cap" x1="0" x2="230" y1="6" y2="6" />
-      <path className="w1" d={`M0 ${y + 2} ${w} V34 H0Z`} />
-      <path className="w2" d={`M-20 ${y + 5} ${w} V34 H-20Z`} />
-    </svg>
-  );
-}
 
 /** 命令面板：按编号或标题找工单，或者跳到某个页面。 */
 function Palette({ tickets, onClose }: { tickets: TicketSummary[]; onClose: () => void }) {
@@ -78,7 +71,7 @@ function Palette({ tickets, onClose }: { tickets: TicketSummary[]; onClose: () =
   const list = useRef<HTMLDivElement>(null);
   const items = useMemo(() => {
     const k = q.trim().toLowerCase();
-    const pages = [{ id: 'new', icon: 'plus' as IconName }, ...PAGES]
+    const pages = [{ id: 'new', icon: 'plus' as IconName }, ...ALL_PAGES]
       .map((p) => ({ group: tr('跳转'), icon: p.icon, key: '', title: TITLES[p.id], meta: '', hash: `#/${p.id}` }))
       .filter((p) => !k || p.title.toLowerCase().includes(k));
     const found = tickets
@@ -191,7 +184,8 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
   const mine = tickets.filter((x) => MINE_STAGES.includes(x.status)).length;
   const today = new Date().toISOString().slice(0, 10);
   const todayCost = stats.days.find((d) => d.day === today)?.cost_usd ?? 0;
-  const limit = settings.max_concurrency;
+  const limit = Math.max(1, settings.max_concurrency);
+  const ratio = Math.min(100, Math.round((running / limit) * 100));
 
   const { page, a, b } = route;
   const active = page === 'ticket' ? 'tickets' : page === 'new' ? 'board' : TITLES[page] ? page : 'board';
@@ -201,11 +195,6 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
   const byRecent = [...tickets].sort((x, y) => y.updated_at.localeCompare(x.updated_at));
   const liveTickets = new Set(live.map((r) => r.ticket_id));
   const activeTickets = byRecent.filter((x) => ACTIVE_STAGES.includes(x.status) || liveTickets.has(x.id));
-  const recentTickets = byRecent.filter((x) => !activeTickets.includes(x)).slice(0, 6);
-  const badges: Record<string, ReactNode> = {
-    board: mine > 0 && <span className="badge hot">{mine}</span>,
-    runs: running > 0 && <span className="badge">{running}</span>,
-  };
 
   let view: ReactNode;
   switch (page) {
@@ -243,28 +232,36 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
   return (
     <div className={`app ${narrow ? 'narrow' : ''}`}>
       <header className="titlebar" data-tauri-drag-region>
-        <a className="brand" href="#/board">
-          <span className="mark">
-            <Icon name="wave" size={18} />
-          </span>
-          <b>{tr('观澜')}</b>
-          {lang === 'zh' && <small>Tidewatch</small>}
-        </a>
+        <div className="title-left">
+          <button className="iconbtn" onClick={() => setNarrow((v) => !v)} title={narrow ? tr('展开资源栏') : tr('收起资源栏')}>
+            <Icon name="panel" size={15} />
+          </button>
+          <a className="brand" href="#/board">
+            <span className="mark">
+              <Icon name="wave" size={16} />
+            </span>
+            <b>{tr('观澜')}</b>
+            {lang === 'zh' && <small>Tidewatch</small>}
+          </a>
+        </div>
+
         <button className="omni" onClick={() => setPalette(true)}>
           <Icon name="search" size={14} />
           <span>{tr('搜索工单，或跳转到页面')}</span>
           <kbd>Ctrl K</kbd>
         </button>
+
         <div className="tools">
-          <a className="btn primary" href="#/new">
-            <Icon name="plus" size={14} />
-            {tr('新建工单')}
-          </a>
+          <button
+            className="theme-pill"
+            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+            title={tr('切换亮色 / 暗色')}
+          >
+            <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={13} />
+            <span>{theme === 'dark' ? tr('晴光浅色') : tr('深海暗色')}</span>
+          </button>
           <button className="langbtn" onClick={() => void switchLang(ui, lang === 'zh' ? 'en' : 'zh')} title={tr('切换语言 / Switch language')}>
             {lang === 'zh' ? 'EN' : '中文'}
-          </button>
-          <button className="iconbtn" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} title={tr('切换亮色 / 暗色')}>
-            <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
           </button>
           <UpdateButton />
           <a
@@ -283,144 +280,154 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
         </div>
       </header>
 
-      <nav className="actbar">
-        <button onClick={() => setNarrow((v) => !v)} title={narrow ? tr('展开资源栏') : tr('收起资源栏')}>
-          <Icon name="panel" />
-        </button>
-        {PAGES.slice(0, 5).map((p) => (
-          <a key={p.id} href={`#/${p.id}`} className={active === p.id ? 'on' : ''} title={TITLES[p.id]}>
-            <Icon name={p.icon} />
-            {badges[p.id]}
-          </a>
-        ))}
-        <span className="sep" />
-        {PAGES.slice(5).map((p) => (
-          <a key={p.id} href={`#/${p.id}`} className={active === p.id ? 'on' : ''} title={TITLES[p.id]}>
-            <Icon name={p.icon} />
-          </a>
-        ))}
-      </nav>
-
-      <aside className="explorer">
-        <div className="ex-head">
-          <b>{tr('工单与会话')}</b>
-          <a className="iconbtn" href="#/new" title={tr('新建工单')}>
+      <aside className="sidebar">
+        <div className="sb-cta">
+          <a className="sb-new" href="#/new" title={tr('新建工单')}>
             <Icon name="plus" size={14} />
+            <span>{tr('新建工单')}</span>
           </a>
+          <button className="sb-search" onClick={() => setPalette(true)} title={tr('搜索工单，或跳转到页面')}>
+            <Icon name="search" size={14} />
+          </button>
         </div>
-        <div className="ex-scroll">
-          <div className="ex-group">
-            <span>{tr('进行中')}</span>
-            <i>Active · {String(activeTickets.length).padStart(2, '0')}</i>
+
+        <div className="sb-scroll">
+          <div className="sb-sec">
+            <span>{tr('工作台')}</span>
           </div>
-          {activeTickets.length === 0 && <div className="ex-empty">{tr('没有进行中的工单')}</div>}
-          {activeTickets.map((x) => {
-            const sessions = live.filter((r) => r.ticket_id === x.id);
-            return (
-              <div key={x.id}>
-                <a href={`#/ticket/${x.key}`} className={`ex-row ${ticket?.id === x.id ? 'on' : ''} ${sessions.length ? 'live' : ''}`} title={x.title}>
-                  <Icon name="form" size={14} />
-                  <span className="k">{x.key}</span>
-                  <span className="t">{x.title}</span>
-                  {sessions.some((r) => r.status !== 'queued') ? (
-                    <span className="pulse" />
-                  ) : (
-                    <span className={`m ${MINE_STAGES.includes(x.status) ? 'need' : ''}`}>{MINE_STAGES.includes(x.status) ? tr('待你') : STAGE_NAME[x.status]}</span>
-                  )}
-                </a>
-                {sessions.map((r) => (
-                  <a key={r.id} href={`#/runs/${r.id}`} className={`ex-row sub ${page === 'runs' && a === r.id ? 'on' : ''}`} title={runTitle(r)}>
-                    <Icon name="zap" size={13} />
-                    <span className="t">{runTitle(r)}</span>
-                    <span className="m">{r.status === 'queued' ? tr('排队') : fmtDur(runSeconds(r, now))}</span>
+          {WORKBENCH_PAGES.map((p) => (
+            <a key={p.id} href={`#/${p.id}`} className={`nav-item ${active === p.id ? 'on' : ''}`} title={TITLES[p.id]}>
+              <Icon name={p.icon} size={15} />
+              <span className="t">{TITLES[p.id]}</span>
+              {p.id === 'board' && mine > 0 && <span className="nav-badge hot">{mine}</span>}
+              {p.id === 'runs' && running > 0 && (
+                <span className="nav-badge live">
+                  {running}/{limit}
+                </span>
+              )}
+            </a>
+          ))}
+
+          <div className="sb-live-block">
+            <div className="sb-sec">
+              <span>{tr('进行中')}</span>
+              <i>{String(activeTickets.length).padStart(2, '0')}</i>
+            </div>
+            {activeTickets.length === 0 && <div className="sb-empty">{tr('没有进行中的工单')}</div>}
+            {activeTickets.slice(0, 6).map((x) => {
+              const sessions = live.filter((r) => r.ticket_id === x.id);
+              return (
+                <div key={x.id}>
+                  <a href={`#/ticket/${x.key}`} className={`nav-item ${ticket?.id === x.id ? 'on' : ''}`} title={x.title}>
+                    <span className="k">{x.key}</span>
+                    <span className="t">{x.title}</span>
+                    {sessions.some((r) => r.status !== 'queued') ? (
+                      <span className="pulse" />
+                    ) : (
+                      <span className={`m ${MINE_STAGES.includes(x.status) ? 'need' : ''}`}>{MINE_STAGES.includes(x.status) ? tr('待你') : STAGE_NAME[x.status]}</span>
+                    )}
                   </a>
-                ))}
-              </div>
-            );
-          })}
-          <div className="ex-group">
-            <span>{tr('最近工单')}</span>
-            <i>Recent</i>
+                  {sessions.map((r) => (
+                    <a key={r.id} href={`#/runs/${r.id}`} className={`nav-item sub ${page === 'runs' && a === r.id ? 'on' : ''}`} title={runTitle(r)}>
+                      <Icon name="zap" size={12} />
+                      <span className="t">{runTitle(r)}</span>
+                      <span className="m">{r.status === 'queued' ? tr('排队') : fmtDur(runSeconds(r, now))}</span>
+                    </a>
+                  ))}
+                </div>
+              );
+            })}
           </div>
-          {recentTickets.length === 0 && <div className="ex-empty">{tr('还没有其他工单')}</div>}
-          {recentTickets.map((x) => (
-            <a key={x.id} href={`#/ticket/${x.key}`} className={`ex-row ${ticket?.id === x.id ? 'on' : ''}`} title={x.title}>
-              <Icon name={x.status === 'done' ? 'check' : 'form'} size={14} />
-              <span className="k">{x.key}</span>
-              <span className="t">{x.title}</span>
-              <span className="m">{fmtAgo(x.updated_at, now)}</span>
-            </a>
-          ))}
-          <div className="ex-group">
-            <span>{tr('项目')}</span>
-            <i>Projects</i>
+
+          <div className="sb-projects-block">
+            <div className="sb-sec">
+              <span>{tr('项目')}</span>
+              <i>{projects.length}</i>
+            </div>
+            {projects.length === 0 ? (
+              <a className="nav-item" href="#/projects">
+                <Icon name="plus" size={14} />
+                <span className="t">{tr('添加第一个项目')}</span>
+              </a>
+            ) : (
+              projects.slice(0, 5).map((p) => (
+                <a key={p.id} href={`#/projects/${p.id}`} className={`nav-item ${page === 'projects' && a === p.id ? 'on' : ''}`} title={p.local_path}>
+                  <Icon name="folder" size={14} />
+                  <span className="t">{p.name}</span>
+                  <span className="m">{p.default_branch}</span>
+                </a>
+              ))
+            )}
           </div>
-          {projects.length === 0 && (
-            <a className="ex-row" href="#/projects">
-              <Icon name="plus" size={14} />
-              <span className="t">{tr('添加第一个项目')}</span>
-            </a>
-          )}
-          {projects.map((p) => (
-            <a key={p.id} href={`#/projects/${p.id}`} className={`ex-row ${page === 'projects' && a === p.id ? 'on' : ''}`} title={p.local_path}>
-              <Icon name="branch" size={14} />
-              <span className="t">{p.name}</span>
-              <span className="m">{p.default_branch}</span>
+
+          <div className="sb-sec">
+            <span>{tr('配置与资源')}</span>
+          </div>
+          {CONFIG_PAGES.map((p) => (
+            <a key={p.id} href={`#/${p.id}`} className={`nav-item ${active === p.id ? 'on' : ''}`} title={TITLES[p.id]}>
+              <Icon name={p.icon} size={15} />
+              <span className="t">{TITLES[p.id]}</span>
             </a>
           ))}
         </div>
-        <div className="ex-foot">
+
+        <div className="sb-foot">
           <a className="gauge" href="#/runs" title={tr('打开运行面板')}>
             <div className="gauge-head">
-              <span>{tr('运行队列')}</span>
+              <span>
+                {running > 0 && <span className="pulse" />}
+                {tr('运行队列')}
+              </span>
               <b>
                 {running}
-                <i> / {limit}</i>
+                <i>/{limit}</i>
               </b>
             </div>
-            <Wave level={Math.min(1, running / limit)} />
+            <div className="gauge-bar">
+              <i style={{ width: `${ratio}%` }} />
+            </div>
             <div className="gauge-rows">
-              <div>
-                <span>{tr('排队')}</span>
-                <b>{queued}</b>
-              </div>
-              <div>
-                <span>{tr('今日费用')}</span>
-                <b>{fmtCost(todayCost)}</b>
-              </div>
+              <span>
+                {tr('排队')} <b>{queued}</b>
+              </span>
+              <span>
+                {tr('今日费用')} <b>{fmtCost(todayCost)}</b>
+              </span>
             </div>
           </a>
         </div>
       </aside>
 
-      <div className="main">
-        <header className="top">
-          {page === 'ticket' && (
-            <span className="crumb">
-              <a href="#/tickets">{tr('工单')}</a>
-              <Icon name="right" size={11} />
-            </span>
-          )}
-          {page === 'new' && (
-            <span className="crumb">
-              <a href="#/board">{tr('看板')}</a>
-              <Icon name="right" size={11} />
-            </span>
-          )}
-          <h1>{title}</h1>
-          {ticket && <span className="sub">{ticket.title}</span>}
-          <span className="spacer" />
-          <a className="runchip" href="#/runs" title={tr('打开运行面板')}>
-            {running > 0 && <span className="pulse" />}
-            {tr('运行中')}{' '}
-            <b>
-              {running}/{limit}
-            </b>
-          </a>
-        </header>
-        <main className="view" id="view">
-          {view}
-        </main>
+      <div className="canvas-wrap">
+        <div className="main">
+          <header className="top">
+            {page === 'ticket' && (
+              <span className="crumb">
+                <a href="#/tickets">{tr('工单')}</a>
+                <Icon name="right" size={11} />
+              </span>
+            )}
+            {page === 'new' && (
+              <span className="crumb">
+                <a href="#/board">{tr('看板')}</a>
+                <Icon name="right" size={11} />
+              </span>
+            )}
+            <h1>{title}</h1>
+            {ticket && <span className="sub">{ticket.title}</span>}
+            <span className="spacer" />
+            <a className="runchip" href="#/runs" title={tr('打开运行面板')}>
+              {running > 0 && <span className="pulse" />}
+              {tr('运行中')}{' '}
+              <b>
+                {running}/{limit}
+              </b>
+            </a>
+          </header>
+          <main className="view" id="view">
+            {view}
+          </main>
+        </div>
       </div>
 
       <footer className="statusbar">

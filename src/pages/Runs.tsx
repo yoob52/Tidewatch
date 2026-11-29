@@ -525,6 +525,8 @@ function LayoutSwitch({ layout, set }: { layout: Layout; set: (l: Layout) => voi
 function RunGrid({ focus, switcher, onSingle }: { focus?: string; switcher: ReactNode; onSingle: () => void }) {
   const { runs } = useData();
   const [picked, setPicked] = useState(readPanes);
+  const [stageMode, setStageMode] = useState<'grid' | 'focus'>('grid');
+  const [focusedPane, setFocusedPane] = useState(0);
   const live = runs.filter((r) => runActive(r.status) || r.status === 'queued');
   const panes = useMemo(() => {
     const out = [0, 1, 2, 3].map((i) => picked[i] ?? null);
@@ -544,29 +546,54 @@ function RunGrid({ focus, switcher, onSingle }: { focus?: string; switcher: Reac
     setPicked(next);
   };
   const picker = (i: number) => (
-    <select className="g4-pick" value={picked[i] ? (panes[i] ?? '') : ''} title={tr('选择这一格显示的运行')} onChange={(e) => pick(i, e.target.value || null)}>
-      <option value="">{tr('自动')}</option>
-      {runs.map((r) => (
-        <option key={r.id} value={r.id}>
-          {`${r.ticket_key ?? '—'} · ${tr('第')}${r.number}${tr('次')} · ${runTitle(r)}`}
-        </option>
-      ))}
-    </select>
+    <div className="row" style={{ gap: 4 }}>
+      <select className="g4-pick" value={picked[i] ? (panes[i] ?? '') : ''} title={tr('选择这一格显示的运行')} onChange={(e) => pick(i, e.target.value || null)}>
+        <option value="">{tr('自动')}</option>
+        {runs.map((r) => (
+          <option key={r.id} value={r.id}>
+            {`${r.ticket_key ?? '—'} · ${tr('第')}${r.number}${tr('次')} · ${runTitle(r)}`}
+          </option>
+        ))}
+      </select>
+      <button
+        className={`btn sm ghost ${stageMode === 'focus' && focusedPane === i ? 'on' : ''}`}
+        title={stageMode === 'focus' && focusedPane === i ? tr('恢复四格') : tr('焦点放大')}
+        onClick={() => {
+          if (stageMode === 'focus' && focusedPane === i) {
+            setStageMode('grid');
+          } else {
+            setFocusedPane(i);
+            setStageMode('focus');
+          }
+        }}
+      >
+        {stageMode === 'focus' && focusedPane === i ? tr('四格') : tr('焦点')}
+      </button>
+    </div>
   );
+  const liveIds = new Set(live.filter((r) => r.status !== 'queued').map((r) => r.id));
   return (
     <div className="page flush runs grid4">
       <div className="g4-bar">
         {switcher}
         <b>{tr('并行运行')}</b>
-        <span className="tag line">
+        <span className="tag tide">
           {live.length} {tr('进行中')}
         </span>
         <span className="grow" />
+        <div className="seg">
+          <button className={stageMode === 'grid' ? 'on' : ''} onClick={() => setStageMode('grid')}>
+            {tr('2×2 四格')}
+          </button>
+          <button className={stageMode === 'focus' ? 'on' : ''} onClick={() => setStageMode('focus')}>
+            {tr('1+3 焦点')}
+          </button>
+        </div>
         <span className="dim">{tr('每一格可以单独选择一轮运行，并直接给它追加指令。')}</span>
       </div>
-      <div className="g4">
+      <div className={`g4 ${stageMode === 'focus' ? 'focus-mode' : ''}`}>
         {panes.map((pid, i) => (
-          <div className="g4-pane" key={i}>
+          <div className={`g4-pane ${pid && liveIds.has(pid) ? 'is-live' : ''} ${stageMode === 'focus' && focusedPane === i ? 'is-focused' : ''}`} key={i}>
             {pid ? (
               <RunView key={pid} runId={pid} compact picker={picker(i)} onOpen={(id) => pick(i, id)} onSingle={() => onSingle()} />
             ) : (

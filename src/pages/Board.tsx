@@ -45,6 +45,7 @@ export function BoardPage() {
   );
   const review = tickets.filter((t) => t.status === 'human_review');
   const acc = tickets.filter((t) => t.status === 'acceptance');
+  const gates = [...review, ...acc].slice(0, 4);
   const running = runs.filter((r) => runActive(r.status)).length;
   const d = new Date();
   const dateText =
@@ -114,6 +115,53 @@ export function BoardPage() {
           />
         </div>
       </div>
+      {gates.length > 0 && (
+        <div className="gate-strip">
+          <div className="gate-strip-h">
+            <span className="dot" style={{ color: 'var(--amber)' }} />
+            <b>{tr('需要你拍板的关口')}</b>
+            <span className="tag amber">{review.length + acc.length}</span>
+            <span className="grow" />
+            <span className="dim">{tr('只在「人工审核」与「验收中」打断你，其余阶段由 Agent 自动推进')}</span>
+          </div>
+          <div className="gate-cards">
+            {gates.map((t) => {
+              const isReview = t.status === 'human_review';
+              return (
+                <a key={t.id} className={`gate-card ${isReview ? 'is-review' : 'is-accept'}`} href={isReview ? `#/ticket/${t.key}/review` : `#/ticket/${t.key}/accept`}>
+                  <div className="gate-card-top">
+                    <span className={`tag ${isReview ? 'amber' : 'moss'}`}>{STAGE_NAME[t.status]}</span>
+                    <span className="key">{t.key}</span>
+                    <span className="grow" />
+                    <span className="gate-cta">
+                      {isReview ? tr('进入审核') : tr('查看验收')}
+                      <Icon name="arrow" size={12} />
+                    </span>
+                  </div>
+                  <div className="gate-card-title">{t.title}</div>
+                  <div className="gate-card-meta">
+                    {t.projects.slice(0, 2).map((p) => (
+                      <span key={p.project_id} className="tag line">
+                        {projectName(p.project_id)}
+                      </span>
+                    ))}
+                    {isReview && t.issues_open > 0 && (
+                      <span className="tag cin">
+                        {t.issues_open} {tr('个问题待处理')}
+                      </span>
+                    )}
+                    {!isReview && t.tasks_total > 0 && (
+                      <span className="tag moss">
+                        {t.tasks_done}/{t.tasks_total} {tr('子任务完成')}
+                      </span>
+                    )}
+                  </div>
+                </a>
+              );
+            })}
+          </div>
+        </div>
+      )}
       <div className="board">
         {STAGES.map((s) => {
           const items = list.filter((t) => t.status === s.id);
