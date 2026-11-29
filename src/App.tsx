@@ -192,16 +192,22 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
   const [sys, setSys] = useState<SystemInfo | null>(null);
   const [narrow, setNarrow] = useState(() => localStorage.getItem('tw-explorer') === 'off');
   const [palette, setPalette] = useState(false);
-  // 打开设置页和窗口重新获得焦点时都重新检测：用户可能刚装完 Agent
+  // 启动、打开设置页和窗口重新获得焦点时都重新检测：用户可能刚装完 Agent。离开设置页不用再测
   const onSettings = route.page === 'settings';
   useEffect(() => {
     const detect = () => {
       void api.detectAgents().then(setAgents, () => setAgents([]));
       void api.apiStatus().then(setApiStatus, () => setApiStatus(null));
     };
-    detect();
     window.addEventListener('focus', detect);
     return () => window.removeEventListener('focus', detect);
+  }, []);
+  useEffect(() => {
+    if (onSettings || agents.length === 0) {
+      void api.detectAgents().then(setAgents, () => setAgents([]));
+      void api.apiStatus().then(setApiStatus, () => setApiStatus(null));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onSettings]);
   useEffect(() => {
     if (route.page === 'ticket' && route.a) {

@@ -107,6 +107,7 @@ fn lan_addresses() -> Vec<String> {
         .collect()
 }
 
+// 不带 async 的命令在主线程上跑，会卡住界面：启动和打开设置页时要读的命令都用 `#[tauri::command(async)]` 放到线程池。
 type CmdResult<T> = Result<T, String>;
 type State<'a> = tauri::State<'a, AppState>;
 
@@ -138,8 +139,10 @@ struct SystemInfo {
     secret_store: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn system_info(state: State) -> CmdResult<SystemInfo> {
+    // 先跑 git 再拿数据库锁：主线程上的命令（如 ticket_get）不用等 git 退出
+    let git_version = git::version();
     let conn = lock(state.engine.db());
     Ok(SystemInfo {
         version: env!("CARGO_PKG_VERSION"),
@@ -147,7 +150,7 @@ fn system_info(state: State) -> CmdResult<SystemInfo> {
         db_path: state.data_dir.join("tidewatch.db").display().to_string(),
         schema_version: db::schema_version(&conn).map_err(err)?,
         sqlite_version: db::sqlite_version(&conn).map_err(err)?,
-        git_version: git::version(),
+        git_version,
         long_paths_hint: git::long_paths_hint(),
         os: std::env::consts::OS,
         secret_store: state.engine.secrets().describe(),
@@ -180,7 +183,7 @@ async fn detect_agents() -> CmdResult<Vec<Detection>> {
 
 // ---- 设置 ----
 
-#[tauri::command]
+#[tauri::command(async)]
 fn settings_get(state: State) -> CmdResult<settings::Settings> {
     settings::get(&lock(state.engine.db())).map_err(err)
 }
@@ -212,12 +215,12 @@ struct MemberWithToken {
     token: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn api_status(state: State) -> ApiStatus {
     api_status_of(&state)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn member_list(state: State) -> CmdResult<Vec<Member>> {
     members::list(&lock(state.engine.db())).map_err(err)
 }
@@ -254,7 +257,7 @@ fn member_delete(state: State, id: String) -> CmdResult<()> {
 
 // ---- 自定义工作流 ----
 
-#[tauri::command]
+#[tauri::command(async)]
 fn workflow_list(state: State) -> CmdResult<Vec<workflows::Workflow>> {
     workflows::list(&lock(state.engine.db())).map_err(err)
 }
@@ -294,7 +297,7 @@ fn ticket_stage_pass(
 
 // ---- 外部同步 ----
 
-#[tauri::command]
+#[tauri::command(async)]
 fn sync_source_list(state: State) -> CmdResult<Vec<sync::SyncSource>> {
     sync::list(&lock(state.engine.db())).map_err(err)
 }
@@ -410,7 +413,7 @@ fn question_dismiss(state: State, id: String) -> CmdResult<Question> {
 
 // ---- 项目 ----
 
-#[tauri::command]
+#[tauri::command(async)]
 fn project_list(state: State) -> CmdResult<Vec<projects::Project>> {
     projects::list(&lock(state.engine.db())).map_err(err)
 }
@@ -444,7 +447,7 @@ fn project_agent_docs(path: String) -> Vec<(String, String)> {
 
 // ---- Provider ----
 
-#[tauri::command]
+#[tauri::command(async)]
 fn provider_list(state: State) -> CmdResult<Vec<providers::Provider>> {
     providers::list(&lock(state.engine.db())).map_err(err)
 }
@@ -517,7 +520,7 @@ struct TicketSummary {
     waiting_stage: Option<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn ticket_list(state: State, query: Option<String>) -> CmdResult<Vec<TicketSummary>> {
     let conn = lock(state.engine.db());
     let all_tasks = tasks::list_all(&conn).map_err(err)?;
@@ -938,7 +941,7 @@ async fn change_request(
 
 // ---- Prompt 模板 ----
 
-#[tauri::command]
+#[tauri::command(async)]
 fn prompt_templates(state: State) -> CmdResult<Vec<prompt::TemplateInfo>> {
     let ov = prompt::load_overrides(&lock(state.engine.db())).map_err(err)?;
     Ok(prompt::template_infos(&ov))
@@ -1114,7 +1117,7 @@ fn open_url(app: tauri::AppHandle, url: String) -> CmdResult<()> {
     app.opener().open_url(url, None::<&str>).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn backup_list(state: State) -> Vec<backup::BackupFile> {
     backup::list(&state.data_dir)
 }
@@ -1219,7 +1222,7 @@ fn run_row(conn: &db::Connection, run: runs::Run) -> RunRow {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn run_list(state: State, limit: Option<u32>) -> CmdResult<Vec<RunRow>> {
     let conn = lock(state.engine.db());
     Ok(runs::list_recent(&conn, limit.unwrap_or(200))
@@ -1349,7 +1352,7 @@ fn read_log(state: State, path: String) -> CmdResult<String> {
     Ok(String::from_utf8_lossy(&bytes[start..]).to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn stats_get(state: State) -> CmdResult<stats::Stats> {
     stats::compute(&lock(state.engine.db())).map_err(err)
 }

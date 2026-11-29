@@ -49,7 +49,14 @@ fn git_ok(cwd: &Path, args: &[&str]) -> bool {
 }
 
 pub fn version() -> Option<String> {
-    let out = Command::new("git").arg("--version").output().ok()?;
+    let mut cmd = Command::new("git");
+    cmd.arg("--version");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
