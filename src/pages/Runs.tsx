@@ -1,11 +1,30 @@
 import { tr } from '../lib/i18n';
 // 运行面板：单栏（左列表 + 右时间线）或四格并行；每轮运行都能直接追加指令
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, onEngine, type FollowupMode, type RunDetail, type RunEvent, type RunRow } from '../lib/api';
+import { api, effectiveGuard, onEngine, type FollowupMode, type RunDetail, type RunEvent, type RunRow, type Task } from '../lib/api';
+import { useActiveTicket } from '../lib/activeTicket';
 import { useData } from '../lib/data';
 import { useStartTask } from '../lib/start';
 import { Icon } from '../lib/Icon';
-import { AgentTag, Empty, Inline, Ripple, RunStatusTag, fmtCost, fmtDur, fmtTok, parseTs, runActive, runSeconds, useNow, useUi, runTitle } from '../lib/ui';
+import {
+  AGENTS,
+  AgentTag,
+  Empty,
+  Inline,
+  Ripple,
+  RunStatusTag,
+  TaskStatusTag,
+  fmtCost,
+  fmtDur,
+  fmtTok,
+  go,
+  parseTs,
+  runActive,
+  runSeconds,
+  useNow,
+  useUi,
+  runTitle,
+} from '../lib/ui';
 
 const str = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : JSON.stringify(v));
 
@@ -493,7 +512,7 @@ function RunView({ runId, compact, picker, onOpen, onSingle }: { runId: string; 
   );
 }
 
-type Layout = 'single' | 'grid';
+type Layout = 'stage' | 'grid' | 'single';
 const LAYOUT_KEY = 'tw-runs-layout';
 const PANES_KEY = 'tw-runs-panes';
 
@@ -509,14 +528,284 @@ function readPanes(): (string | null)[] {
 function LayoutSwitch({ layout, set }: { layout: Layout; set: (l: Layout) => void }) {
   return (
     <div className="seg">
+      <button className={layout === 'stage' ? 'on' : ''} title={tr('按当前工单展示四格并发舞台')} onClick={() => set('stage')}>
+        <Icon name="zap" size={13} />
+        {tr('工单舞台')}
+      </button>
+      <button className={layout === 'grid' ? 'on' : ''} title={tr('四格并行')} onClick={() => set('grid')}>
+        <Icon name="grid" size={13} />
+        {tr('全量四格')}
+      </button>
       <button className={layout === 'single' ? 'on' : ''} title={tr('单栏')} onClick={() => set('single')}>
         <Icon name="pane" size={13} />
         {tr('单栏')}
       </button>
-      <button className={layout === 'grid' ? 'on' : ''} title={tr('四格并行')} onClick={() => set('grid')}>
-        <Icon name="grid" size={13} />
-        {tr('四格')}
-      </button>
+    </div>
+  );
+}
+
+const STAGE_WEIGHT: Record<Task['status'], number> = {
+  running: 7,
+  queued: 6,
+  review: 5,
+  changes_requested: 4,
+  blocked: 3,
+  pending: 2,
+  failed: 2,
+  stopped: 1,
+  accepted: 1,
+  merged: 0,
+  cancelled: -1,
+};
+
+/** 当前工单并发舞台：按子任务组织运行槽位、已完成待验收槽位与依赖等待槽位。 */
+function TicketStageGrid({ switcher, onSingle }: { switcher: ReactNode; onSingle: () => void }) {
+  const { activeTicket, detail, detailLoading, reloadDetail } = useActiveTicket();
+  const { projects, settings, reload } = useData();
+  const ui = useUi();
+  const startTask = useStartTask();
+  const [stageMode, setStageMode] = useState<'grid' | 'focus'>('grid');
+  const [focusedPane, setFocusedPane] = useState(0);
+  const [paused, setPaused] = useState(false);
+
+  useEffect(() => {
+    let stale = false;
+    api.schedulerStatus().then(
+      (s) => !stale && setPaused(s.paused),
+      () => undefined,
+    );
+    const off = onEngine((ev) => {
+      if (ev.type === 'scheduler') setPaused(ev.paused);
+    });
+    return () => {
+      stale = true;
+      off();
+    };
+  }, []);
+
+  const togglePause = async () => {
+    const next = !paused;
+    const res = await ui.attempt(
+      next ? api.schedulerPause() : api.schedulerResume(),
+      next ? tr('已暂停自动推流调度') : tr('已恢复自动推流调度'),
+    );
+    if (res) setPaused(res.paused);
+  };
+
+  const forceStart = async (task: Task) => {
+    const run = await startTask(task, undefined, { ignore_deps: true });
+    if (run) await Promise.all([reloadDetail(), reload()]);
+  };
+
+  if (!activeTicket) {
+    return (
+      <div className="page flush runs grid4">
+        <div className="g4-bar">
+          {switcher}
+          <b>{tr('并发舞台')}</b>
+        </div>
+        <div className="page">
+          <div className="card">
+            <Empty icon="zap" title={tr('未选中工单')} body={tr('请在顶部选择一个工单，或切换到「全量四格 / 单栏」查看全部运行记录。')}>
+              <a className="btn primary" href="#/overview">
+                {tr('返回决策总览')}
+              </a>
+            </Empty>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const tasks = (detail?.tasks ?? []).filter((k) => k.status !== 'cancelled');
+  const indexMap = new Map(tasks.map((k, i) => [k.id, `T-${i + 1}`]));
+  const ordered = [...tasks].sort((a, b) => (STAGE_WEIGHT[b.status] ?? 0) - (STAGE_WEIGHT[a.status] ?? 0));
+  const slots: (Task | null)[] = [0, 1, 2, 3].map((i) => ordered[i] ?? null);
+  const runsByTask = new Map<string, string>();
+  for (const r of detail?.runs ?? []) {
+    if (r.task_id) runsByTask.set(r.task_id, r.id);
+  }
+  const runningCount = tasks.filter((k) => k.status === 'running' || k.status === 'queued').length;
+  const reviewCount = tasks.filter((k) => k.status === 'review').length;
+  const waitingCount = tasks.filter((k) => k.status === 'blocked' || k.status === 'pending').length;
+  const projectName = (id: string) => projects.find((p) => p.id === id)?.name ?? '';
+
+  return (
+    <div className="page flush runs grid4">
+      <div className="g4-bar">
+        {switcher}
+        <span className="key">{activeTicket.key}</span>
+        <b className="ell" style={{ maxWidth: 220 }}>{activeTicket.title}</b>
+        <span className="tag tide">{runningCount} {tr('运行中')}</span>
+        {reviewCount > 0 && <span className="tag moss">{reviewCount} {tr('待验收')}</span>}
+        {waitingCount > 0 && <span className="tag line">{waitingCount} {tr('等待依赖')}</span>}
+        <span className="grow" />
+        <button className={`btn sm ${paused ? 'primary' : ''}`} onClick={() => void togglePause()}>
+          <Icon name={paused ? 'play' : 'pause'} size={12} />
+          {paused ? tr('恢复推流') : tr('暂停推流')}
+        </button>
+        <div className="seg">
+          <button className={stageMode === 'grid' ? 'on' : ''} onClick={() => setStageMode('grid')}>
+            {tr('2×2 四格')}
+          </button>
+          <button className={stageMode === 'focus' ? 'on' : ''} onClick={() => setStageMode('focus')}>
+            {tr('1+3 焦点')}
+          </button>
+        </div>
+        <a className="btn ghost sm" href="#/dag">
+          {tr('拓扑编排')}
+        </a>
+        <a className="btn ghost sm" href="#/accept">
+          {tr('差异验收 →')}
+        </a>
+      </div>
+
+      {detailLoading && !detail ? (
+        <div className="page">
+          <div className="card" style={{ padding: 28, textAlign: 'center', color: 'var(--ink-3)' }}>
+            {tr('正在加载 {0} 并发舞台…', activeTicket.key)}
+          </div>
+        </div>
+      ) : tasks.length === 0 ? (
+        <div className="page">
+          <div className="card">
+            <Empty
+              icon="dag"
+              title={tr('当前工单还没有子任务')}
+              body={tr('前往「02 任务拆解」拆分或创建子任务后，这里会实时展示多 Worktree 并发执行槽位。')}
+            >
+              <a className="btn primary" href="#/dag">
+                {tr('前往任务拆解')}
+              </a>
+            </Empty>
+          </div>
+        </div>
+      ) : (
+        <div className={`g4 ${stageMode === 'focus' ? 'focus-mode' : ''}`}>
+          {slots.map((task, i) => {
+            const runId = task ? runsByTask.get(task.id) ?? null : null;
+            const isLive = task?.status === 'running' || task?.status === 'queued';
+            const isFocused = stageMode === 'focus' && focusedPane === i;
+            const focusBtn = (
+              <div className="row" style={{ gap: 4 }}>
+                {task && (task.status === 'review' || task.status === 'accepted') && (
+                  <button className="btn sm primary" onClick={() => go('#/accept')}>
+                    {tr('去 Diff 验收 →')}
+                  </button>
+                )}
+                <button
+                  className={`btn sm ghost ${isFocused ? 'on' : ''}`}
+                  title={isFocused ? tr('恢复四格') : tr('焦点放大')}
+                  onClick={() => {
+                    if (isFocused) setStageMode('grid');
+                    else {
+                      setFocusedPane(i);
+                      setStageMode('focus');
+                    }
+                  }}
+                >
+                  {isFocused ? tr('四格') : tr('焦点')}
+                </button>
+              </div>
+            );
+
+            if (!task) {
+              return (
+                <div className={`g4-pane ${isFocused ? 'is-focused' : ''}`} key={i}>
+                  <section className="rmain compact">
+                    <header className="rhead">
+                      <span className="dim">{tr('空闲槽位')} #{i + 1}</span>
+                    </header>
+                    <Empty icon="runs" title={tr('空闲槽位')} body={tr('可以在「02 任务拆解」添加新的并行子任务。')} />
+                  </section>
+                </div>
+              );
+            }
+
+            if (runId && task.status !== 'blocked' && task.status !== 'pending') {
+              return (
+                <div className={`g4-pane ${isLive ? 'is-live' : ''} ${isFocused ? 'is-focused' : ''}`} key={task.id}>
+                  <RunView key={runId} runId={runId} compact picker={focusBtn} onOpen={() => undefined} onSingle={onSingle} />
+                </div>
+              );
+            }
+
+            const depLabels = task.depends_on.map((depId) => {
+              const dt = tasks.find((x) => x.id === depId);
+              const apiOnly = (task.api_doc_deps ?? []).includes(depId);
+              return `${indexMap.get(depId) ?? '?'} ${dt?.title ?? ''}${apiOnly ? ` (${tr('接口文档')})` : ''}`;
+            });
+
+            return (
+              <div className={`g4-pane stage-wait ${isFocused ? 'is-focused' : ''}`} key={task.id}>
+                <section className="rmain compact">
+                  <header className="rhead">
+                    <div className="row" style={{ gap: 6, minWidth: 0 }}>
+                      <span className="key">{indexMap.get(task.id)}</span>
+                      <b className="ell" style={{ fontSize: 12.5 }}>{task.title}</b>
+                      <TaskStatusTag status={task.status} />
+                    </div>
+                    <span className="grow" />
+                    {focusBtn}
+                  </header>
+                  <div className="stage-wait-body">
+                    {(() => {
+                      const g = effectiveGuard(task, settings);
+                      return (
+                        <div className="row dim mono" style={{ fontSize: 11, gap: 10, flexWrap: 'wrap' }}>
+                          <span>{projectName(task.project_id)}</span>
+                          <span>{task.agent ? (AGENTS[task.agent]?.name ?? task.agent) : tr('默认 Agent')}</span>
+                          <span>{task.permission_profile ?? settings.default_permission}</span>
+                          {g.budget_usd > 0 && <span>≤ ${g.budget_usd}</span>}
+                          {g.stuck_minutes > 0 && <span>Guard {g.stuck_minutes}m</span>}
+                        </div>
+                      );
+                    })()}
+                    {depLabels.length > 0 ? (
+                      <div className="stage-deps">
+                        <div className="dim" style={{ fontSize: 11.5, marginBottom: 6 }}>
+                          <Icon name="clock" size={12} /> {tr('等待前置依赖解锁：')}
+                        </div>
+                        <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                          {depLabels.map((lbl, idx) => (
+                            <span key={idx} className="tag amber">{lbl}</span>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="dim" style={{ fontSize: 12.5, margin: 0 }}>
+                        {tr('所有前置依赖已就绪，可以直接启动执行。')}
+                      </p>
+                    )}
+                    <div className="row" style={{ gap: 8, marginTop: 'auto' }}>
+                      {task.status === 'blocked' ? (
+                        <button className="btn sm" onClick={() => void forceStart(task)}>
+                          <Icon name="zap" size={12} />
+                          {tr('强制提前启动')}
+                        </button>
+                      ) : (
+                        <button
+                          className="btn primary sm"
+                          onClick={async () => {
+                            const r = await startTask(task);
+                            if (r) await Promise.all([reloadDetail(), reload()]);
+                          }}
+                        >
+                          <Icon name="play" size={12} />
+                          {tr('启动子任务')}
+                        </button>
+                      )}
+                      <a className="btn ghost sm" href="#/dag">
+                        {tr('编辑依赖')}
+                      </a>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
@@ -611,21 +900,33 @@ function RunGrid({ focus, switcher, onSingle }: { focus?: string; switcher: Reac
 
 export function RunsPage({ id }: { id?: string }) {
   const { runs } = useData();
-  const [layout, setLayoutState] = useState<Layout>(() => (localStorage.getItem(LAYOUT_KEY) === 'grid' ? 'grid' : 'single'));
+  const [layout, setLayoutState] = useState<Layout>(() => {
+    if (id) return 'single';
+    const saved = localStorage.getItem(LAYOUT_KEY);
+    return saved === 'single' || saved === 'grid' || saved === 'stage' ? saved : 'stage';
+  });
   const setLayout = (l: Layout) => {
     localStorage.setItem(LAYOUT_KEY, l);
     setLayoutState(l);
+    if (l === 'stage' && id) go('#/runs');
   };
   const now = useNow(runs.some((r) => runActive(r.status)));
   const switcher = <LayoutSwitch layout={layout} set={setLayout} />;
+  if (layout === 'stage' && !id) return <TicketStageGrid switcher={switcher} onSingle={() => setLayout('single')} />;
   if (layout === 'grid') return <RunGrid focus={id} switcher={switcher} onSingle={() => setLayout('single')} />;
 
   const runId = id ?? runs[0]?.id;
   if (!runId)
     return (
-      <div className="page">
-        <div className="card">
-          <Empty icon="runs" title={tr('还没有运行')} body={tr('在工单的「子任务」页开始一个子任务，运行会出现在这里。')} />
+      <div className="page flush runs grid4">
+        <div className="g4-bar">
+          {switcher}
+          <b>{tr('运行')}</b>
+        </div>
+        <div className="page">
+          <div className="card">
+            <Empty icon="runs" title={tr('还没有运行')} body={tr('在工单的「子任务」页开始一个子任务，运行会出现在这里。')} />
+          </div>
         </div>
       </div>
     );
