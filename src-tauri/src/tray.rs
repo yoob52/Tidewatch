@@ -1,7 +1,7 @@
 //! 系统托盘：关闭按钮默认把窗口缩到这里，后台的 Agent 继续跑；从托盘菜单才真正退出。
-use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use std::sync::Mutex;
 use tauri::{App, AppHandle, Manager, Window, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tidewatch_core::db::lock;
