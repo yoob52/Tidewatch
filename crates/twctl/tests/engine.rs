@@ -2708,3 +2708,72 @@ fn task_saved_reasoning_effort() {
         None
     );
 }
+
+#[test]
+fn task_agent_skips_inherited_provider_that_cannot_serve_it() {
+    let f = fixture(2, None);
+    let (ticket, task) = f.bug("换 Agent 的子任务", "x", "medium");
+    let make = |name: &str, protocol: &str| {
+        providers::create(
+            &lock(f.db()),
+            providers::ProviderInput {
+                name: name.into(),
+                protocol: protocol.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let anthropic = make("Anthropic", "anthropic");
+    let openai = make("OpenAI", "openai_chat");
+    {
+        let conn = lock(f.db());
+        let mut st = settings::get(&conn).unwrap();
+        st.default_provider_id = Some(openai.id.clone());
+        settings::save(&conn, &st).unwrap();
+    }
+    tickets::set_agent_defaults(
+        &lock(f.db()),
+        &ticket,
+        Some("claude_code".into()),
+        Some(anthropic.id.clone()),
+    )
+    .unwrap();
+    let save = |agent: Option<&str>, provider: Option<&str>| {
+        let conn = lock(f.db());
+        let t = tasks::get(&conn, &task).unwrap();
+        tasks::update(
+            &conn,
+            &task,
+            tasks::TaskInput {
+                ticket_id: t.ticket_id.clone(),
+                kind: t.kind.clone(),
+                project_id: t.project_id.clone(),
+                title: t.title.clone(),
+                agent: agent.map(Into::into),
+                provider_id: provider.map(Into::into),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    let plan = || f.engine.plan(&task, &StartOptions::default());
+    // 跟随工单的 Agent：用工单的 Provider
+    save(None, None);
+    assert_eq!(
+        plan().unwrap().provider_id.as_deref(),
+        Some(anthropic.id.as_str())
+    );
+    // 子任务换成 Codex：工单的 Anthropic 给不了，往下用全局的 OpenAI
+    save(Some("codex"), None);
+    assert_eq!(
+        plan().unwrap().provider_id.as_deref(),
+        Some(openai.id.as_str())
+    );
+    // 哪层都给不了：用本机登录态
+    save(Some("gemini"), None);
+    assert_eq!(plan().unwrap().provider_id, None);
+    // 子任务自己选了不配的：照样报错
+    save(Some("codex"), Some(&anthropic.id));
+    assert!(plan().is_err());
+}
