@@ -7,6 +7,7 @@ import { Icon } from '../lib/Icon';
 import { Empty, STAGE_NAME, Tag, go, stageTone, useUi } from '../lib/ui';
 import { TaskDagView } from '../components/TaskDagView';
 import { ReviewTab } from './TicketReview';
+import { ProjectBindings } from './Ticket';
 import { AcceptTab, TasksTab } from './TicketTasks';
 
 function ActiveTicketGuard({
@@ -16,7 +17,7 @@ function ActiveTicketGuard({
   stageTitle: string;
   children: (d: TicketDetail, reload: () => Promise<void>) => ReactNode;
 }) {
-  const { activeTicket, detail, detailLoading, detailError, reloadDetail } = useActiveTicket();
+  const { activeTicket, detail, detailError, reloadDetail } = useActiveTicket();
 
   if (!activeTicket) {
     return (
@@ -54,7 +55,7 @@ function ActiveTicketGuard({
     );
   }
 
-  if (!detail || detailLoading) {
+  if (!detail) {
     return (
       <div className="page">
         <div className="card" style={{ padding: 28, textAlign: 'center', color: 'var(--ink-3)' }}>
@@ -96,11 +97,14 @@ function StageSubhead({
 }
 
 export function ReviewStagePage() {
+  const [binding, setBinding] = useState(false);
+
   return (
     <ActiveTicketGuard stageTitle={tr('需求预审')}>
       {(d, reload) => {
         const ver = d.versions[d.versions.length - 1]?.version ?? 1;
         const pendingIssues = d.issues.filter((i) => i.resolution === 'open' || i.resolution === 'pending_confirm').length;
+        const canBind = ['draft', 'human_review', 'finalized'].includes(d.ticket.status);
         return (
           <div className="stage-page">
             <StageSubhead
@@ -108,6 +112,11 @@ export function ReviewStagePage() {
               badge={`PRD v${ver}${d.ticket.finalized_version_id ? tr(' · 已定稿') : ''}`}
               right={
                 <>
+                  {canBind && !d.ticket.projects.length && (
+                    <button className="btn sm" onClick={() => setBinding(true)}>
+                      {tr('绑定项目')}
+                    </button>
+                  )}
                   {pendingIssues > 0 && (
                     <span className="tag amber">{pendingIssues} {tr('条待拍板')}</span>
                   )}
@@ -118,8 +127,11 @@ export function ReviewStagePage() {
               }
             />
             <div className="stage-body">
-              <ReviewTab d={d} reload={reload} />
+              <ReviewTab d={d} reload={reload} onBind={canBind ? () => setBinding(true) : undefined} />
             </div>
+            {binding && (
+              <ProjectBindings key={d.ticket.id} d={d} reload={reload} onClose={() => setBinding(false)} />
+            )}
           </div>
         );
       }}
@@ -217,7 +229,7 @@ export function AcceptStagePage() {
               badge={tr('{0} 个可验收分支', viewable.length)}
               right={
                 <>
-                  {['developing', 'acceptance'].includes(d.ticket.status) && (
+                  {['finalized', 'developing'].includes(d.ticket.status) && (
                     <button className="btn sm" onClick={() => void requestChange()}>
                       <Icon name="undo" size={12} />
                       {tr('需求变更')}

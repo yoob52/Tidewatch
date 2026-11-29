@@ -93,7 +93,6 @@ export function ActiveTicketProvider({ children }: { children: ReactNode }) {
       setDetailLoading(false);
       return;
     }
-    setDetailLoading((prev) => prev || !detail);
     try {
       const d = await api.ticketGet(activeKey);
       setDetail(d);
@@ -103,7 +102,6 @@ export function ActiveTicketProvider({ children }: { children: ReactNode }) {
     } finally {
       setDetailLoading(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeKey]);
 
   useEffect(() => {

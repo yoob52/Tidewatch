@@ -484,7 +484,7 @@ function Questions({ d }: { d: TicketDetail }) {
   );
 }
 
-function ProjectBindings({ d, reload, onClose }: TabProps & { onClose: () => void }) {
+export function ProjectBindings({ d, reload, onClose }: TabProps & { onClose: () => void }) {
   const ui = useUi();
   const data = useData();
   const [picked, setPicked] = useState(() => d.ticket.projects.map((p) => p.project_id));
