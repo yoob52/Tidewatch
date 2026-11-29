@@ -520,7 +520,7 @@ pre.plain.boxed{border:1px solid var(--line);border-radius:var(--r);background:v
 /* 任务拆解 DAG 画布 & 检查器 */
 .dag-shell{display:grid;grid-template-columns:minmax(0,1fr) 336px;height:100%;min-height:0;overflow:hidden}
 .dag-wrap{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
-.sub-toolbar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--surface)}
+.sub-toolbar{flex:none;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--surface)}
 .dag-stage{flex:1;min-height:0;overflow:auto;position:relative;background-image:radial-gradient(var(--line) 1px,transparent 1px);background-size:18px 18px;background-color:var(--bg)}
 .dag-board{position:relative;min-width:100%;min-height:100%}
 .dag-svg{position:absolute;top:0;left:0;pointer-events:none;overflow:visible}
