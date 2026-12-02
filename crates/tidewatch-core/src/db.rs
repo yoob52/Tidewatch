@@ -218,10 +218,10 @@ mod tests {
         conn.execute_batch(
             "INSERT INTO run (id) VALUES ('r1');
              INSERT INTO run_event (run_id, seq) VALUES ('r1', 1), ('gone', 1);
-             INSERT INTO task (id) VALUES ('t1');
+             INSERT INTO task (id, ticket_id, kind, project_id, status) VALUES ('t1', 'k1', 'backend', 'p1', 'ready');
              INSERT INTO task_dependency (task_id, depends_on_task_id) VALUES ('t1', 'gone');
              INSERT INTO artifact (id, task_id) VALUES ('a1', 't1'), ('a2', 'gone');
-             INSERT INTO ticket (id, assignee_id) VALUES ('k1', 'nobody');",
+             INSERT INTO ticket (id, key, title, type, status, assignee_id) VALUES ('k1', 'TW-1', 't', 'bug', 'draft', 'nobody');",
         )
         .unwrap();
         migrate(&mut conn).unwrap();
@@ -254,11 +254,11 @@ mod tests {
         conn.execute_batch(
             "INSERT INTO run (id) VALUES ('r1');
              INSERT INTO run_event (run_id, seq) VALUES ('r1', 1);
-             INSERT INTO task (id) VALUES ('t1'), ('t2');
+             INSERT INTO task (id, ticket_id, kind, project_id, status) VALUES ('t1', 'k1', 'backend', 'p1', 'ready'), ('t2', 'k1', 'backend', 'p1', 'ready');
              INSERT INTO task_dependency (task_id, depends_on_task_id) VALUES ('t2', 't1');
              INSERT INTO artifact (id, task_id) VALUES ('a1', 't1');
-             INSERT INTO ticket (id) VALUES ('k1');
-             INSERT INTO project (id) VALUES ('p1');
+             INSERT INTO ticket (id, key, title, type, status) VALUES ('k1', 'TW-1', 't', 'bug', 'draft');
+             INSERT INTO project (id, name, kind, local_path) VALUES ('p1', 'p', 'backend', '/tmp/p');
              INSERT INTO ticket_project (ticket_id, project_id, role) VALUES ('k1', 'p1', 'backend');
              DELETE FROM run WHERE id = 'r1';
              DELETE FROM task WHERE id = 't1';
