@@ -1,3 +1,4 @@
+import { matchWorkflow } from '../lib/workflowMatch';
 import { tr } from '../lib/i18n';
 // 新建工单：左边放原文，右边是预填的属性
 import { open } from '@tauri-apps/plugin-dialog';
@@ -103,18 +104,7 @@ export function NewTicketPage() {
 
   useEffect(() => void api.workflowList().then((l) => setWorkflows(l.filter((w) => w.enabled)), () => undefined), []);
   const labelList = labels.split(/[,，\s]+/).filter(Boolean);
-  // 跟后端一样的匹配规则：不填不限，填了都要满足，同时匹配取优先级大的
-  const autoMatch = workflows
-    .filter((w) => {
-      const c = w.config;
-      return (
-        (!c.ticket_types.length || c.ticket_types.includes(type)) &&
-        (!c.project_ids.length || picked.some((p) => c.project_ids.includes(p))) &&
-        (!c.labels.length || labelList.some((l) => c.labels.includes(l))) &&
-        (!c.priorities.length || c.priorities.includes(priority))
-      );
-    })
-    .sort((a, b) => b.config.priority - a.config.priority)[0];
+  const autoMatch = matchWorkflow(workflows, { type, projectIds: picked, labels: labelList, priority });
   const chosen = workflowId ? workflows.find((w) => w.id === workflowId) : autoMatch;
   // 跟后端 effective() 一样：模板没填就是只有 Bug 能跳过预审
   const fastTrack = chosen?.config.strategy.skip_review ?? type === 'bug';
