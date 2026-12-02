@@ -117,155 +117,166 @@ export function markLines(src: string, prev?: string | null): Line[] {
 
 /** `prev`：上一版正文，用来标出本版新增和删掉的行。`images`：传了就在每张图上显示改效力 / 替换 / 移除的按钮。 */
 export function Md({ src, prev, images }: { src: string; prev?: string | null; images?: ImageActions }) {
-  const blocks = useMemo(() => {
-    const out: ReactNode[] = [];
-    let list: { ordered: boolean; start: number; items: ReactNode[] } | null = null;
-    let table: Line[] = [];
-    let quote: Line[] = [];
-    let code: { lang: string; lines: string[]; mark: Mark; key: string } | null = null;
-    const flushList = () => {
-      if (!list) return;
-      const key = `l${out.length}`;
-      out.push(
-        list.ordered ? (
-          <ol key={key} start={list.start !== 1 ? list.start : undefined}>
-            {list.items}
-          </ol>
-        ) : (
-          <ul key={key}>{list.items}</ul>
-        ),
-      );
-      list = null;
-    };
-    const flushTable = () => {
-      if (!table.length) return;
-      const sep = table.find((r) => SEP_RE.test(r.text));
-      const al = sep ? aligns(sep.text) : [];
-      const rows = table.filter((r) => !SEP_RE.test(r.text));
-      const [head, ...body] = rows;
-      out.push(
-        <table key={`t${out.length}`} className="mdtable">
-          {head && (
-            <thead>
-              <tr className={head.mark}>
-                {cells(head.text).map((c, i) => (
-                  <th key={i} style={al[i] ? { textAlign: al[i] } : undefined}>
-                    {rich(c, images)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-          )}
-          <tbody>
-            {body.map((r) => (
-              <tr key={r.key} className={r.mark}>
-                {cells(r.text).map((c, j) => (
-                  <td key={j} style={al[j] ? { textAlign: al[j] } : undefined}>
-                    {c.split('<br>').map((x, k) => (
-                      <div key={k}>{rich(x, images)}</div>
-                    ))}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>,
-      );
-      table = [];
-    };
-    const flushQuote = () => {
-      if (!quote.length) return;
-      const marks = new Set(quote.map((q) => q.mark).filter(Boolean));
-      const mark = marks.size === 1 ? [...marks][0] : marks.size ? 'ins' : undefined;
-      out.push(
-        <blockquote key={`q${out.length}`} className={mark}>
-          <Md src={quote.map((q) => q.text).join('\n')} images={images} />
-        </blockquote>,
-      );
-      quote = [];
-    };
-    const flush = () => {
+  const blocks = useMemo(() => renderLines(markLines(src, prev), images), [src, prev, images]);
+  return <>{blocks}</>;
+}
+
+function renderLines(lines: Line[], images?: ImageActions): ReactNode[] {
+  const out: ReactNode[] = [];
+  // 有序列表显式写 value：删掉的步骤保留旧编号，不占当前版本的序号
+  let list: { ordered: boolean; next: number | null; items: ReactNode[] } | null = null;
+  let table: Line[] = [];
+  let quote: Line[] = [];
+  let code: { lang: string; lines: string[]; mark: Mark; key: string } | null = null;
+  const flushList = () => {
+    if (!list) return;
+    const key = `l${out.length}`;
+    out.push(
+      list.ordered ? (
+        <ol key={key}>{list.items}</ol>
+      ) : (
+        <ul key={key}>{list.items}</ul>
+      ),
+    );
+    list = null;
+  };
+  const flushTable = () => {
+    if (!table.length) return;
+    const sep = table.find((r) => SEP_RE.test(r.text));
+    const al = sep ? aligns(sep.text) : [];
+    const rows = table.filter((r) => !SEP_RE.test(r.text));
+    const [head, ...body] = rows;
+    out.push(
+      <table key={`t${out.length}`} className="mdtable">
+        {head && (
+          <thead>
+            <tr className={head.mark}>
+              {cells(head.text).map((c, i) => (
+                <th key={i} style={al[i] ? { textAlign: al[i] } : undefined}>
+                  {rich(c, images)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+        )}
+        <tbody>
+          {body.map((r) => (
+            <tr key={r.key} className={r.mark}>
+              {cells(r.text).map((c, j) => (
+                <td key={j} style={al[j] ? { textAlign: al[j] } : undefined}>
+                  {c.split('<br>').map((x, k) => (
+                    <div key={k}>{rich(x, images)}</div>
+                  ))}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>,
+    );
+    table = [];
+  };
+  const flushQuote = () => {
+    if (!quote.length) return;
+    out.push(<blockquote key={`q${out.length}`}>{renderLines(quote, images)}</blockquote>);
+    quote = [];
+  };
+  const flush = () => {
+    flushList();
+    flushTable();
+    flushQuote();
+  };
+
+  for (const { text: l, mark, key } of lines) {
+    const fence = FENCE_RE.exec(l);
+    if (code) {
+      // 代码块按整块标：块里有增删就整块标成改过
+      if (mark === 'del') {
+        code.mark = 'ins';
+        continue;
+      }
+      if (fence && !fence[1]) {
+        out.push(<CodeBlock key={code.key} code={code.lines.join('\n')} lang={code.lang} className={code.mark} />);
+        code = null;
+      } else {
+        code.lines.push(l);
+        if (mark) code.mark = mark;
+      }
+      continue;
+    }
+    if (fence) {
+      if (mark === 'del') continue;
+      flush();
+      code = { lang: fence[1], lines: [], mark, key };
+      continue;
+    }
+    if (/^\s*>/.test(l)) {
       flushList();
       flushTable();
-      flushQuote();
-    };
-
-    for (const { text: l, mark, key } of markLines(src, prev)) {
-      const fence = FENCE_RE.exec(l);
-      if (code) {
-        if (mark === 'del') continue;
-        if (fence && !fence[1]) {
-          out.push(<CodeBlock key={code.key} code={code.lines.join('\n')} lang={code.lang} className={code.mark} />);
-          code = null;
-        } else {
-          code.lines.push(l);
-          if (mark) code.mark = mark;
-        }
-        continue;
-      }
-      if (fence) {
-        if (mark === 'del') continue;
-        flush();
-        code = { lang: fence[1], lines: [], mark, key };
-        continue;
-      }
-      if (/^\s*>/.test(l)) {
-        flushList();
-        flushTable();
-        quote.push({ text: l.replace(/^\s*> ?/, ''), mark, key });
-        continue;
-      }
-      if (quote.length) flushQuote();
-      if (l.trimStart().startsWith('|')) {
-        flushList();
-        table.push({ text: l, mark, key });
-        continue;
-      }
-      if (table.length) flushTable();
-      const imgs = parseImages(l);
-      if (imgs.length) {
-        // 图片各占一块；同一行里的文字留在前面照常显示
-        flush();
-        const rest = l.replace(IMAGE_RE, ' ').trim();
-        if (rest) out.push(<p key={key} className={mark}>{inline(rest, 0)}</p>);
-        if (mark !== 'del')
-          imgs.forEach((img, k) => out.push(<PrdImage key={`${key}-${k}`} img={img} actions={images} added={mark === 'ins'} />));
-        continue;
-      }
-      if (HR_RE.test(l)) {
-        flush();
-        out.push(<hr key={key} className={mark} />);
-        continue;
-      }
-      const item = ITEM_RE.exec(l);
-      if (item) {
-        const ordered = /\d/.test(item[1]);
-        if (list && list.ordered !== ordered) flushList();
-        if (!list) list = { ordered, start: ordered ? parseInt(item[1], 10) || 1 : 1, items: [] };
-        const task = TASK_RE.exec(item[2]);
-        list.items.push(
-          <li key={key} className={[mark, task ? 'task' : ''].filter(Boolean).join(' ') || undefined}>
-            {task && <input type="checkbox" checked={task[1] !== ' '} readOnly tabIndex={-1} />}
-            {inline(task ? task[2] : item[2], 0)}
-          </li>,
-        );
-        continue;
-      }
-      flush();
-      const h = /^(#{1,6})\s+(.*)$/.exec(l);
-      if (h) {
-        const body = inline(h[2], 0);
-        if (h[1].length === 1) out.push(<h2 key={key} className={mark}>{body}</h2>);
-        else if (h[1].length === 2) out.push(<h3 key={key} className={mark}>{body}</h3>);
-        else out.push(<h4 key={key} className={mark}>{body}</h4>);
-      } else if (l.trim()) out.push(<p key={key} className={mark}>{inline(l, 0)}</p>);
+      quote.push({ text: l.replace(/^\s*> ?/, ''), mark, key });
+      continue;
     }
-    if (code) {
-      const c = code as { lang: string; lines: string[]; mark: Mark; key: string };
-      out.push(<CodeBlock key={c.key} code={c.lines.join('\n')} lang={c.lang} className={c.mark} />);
+    if (quote.length) flushQuote();
+    if (l.trimStart().startsWith('|')) {
+      flushList();
+      table.push({ text: l, mark, key });
+      continue;
+    }
+    if (table.length) flushTable();
+    const imgs = parseImages(l);
+    if (imgs.length) {
+      // 图片各占一块；同一行里的文字留在前面照常显示
+      flush();
+      const rest = l.replace(IMAGE_RE, ' ').trim();
+      if (mark === 'del') {
+        out.push(<p key={key} className="del">{l}</p>);
+        continue;
+      }
+      if (rest) out.push(<p key={key} className={mark}>{inline(rest, 0)}</p>);
+      imgs.forEach((img, k) => out.push(<PrdImage key={`${key}-${k}`} img={img} actions={images} added={mark === 'ins'} />));
+      continue;
+    }
+    if (HR_RE.test(l)) {
+      flush();
+      out.push(<hr key={key} className={mark} />);
+      continue;
+    }
+    const item = ITEM_RE.exec(l);
+    if (item) {
+      const ordered = /\d/.test(item[1]);
+      if (list && list.ordered !== ordered) flushList();
+      if (!list) list = { ordered, next: null, items: [] };
+      let value: number | undefined;
+      if (ordered) {
+        const own = parseInt(item[1], 10) || 1;
+        if (mark === 'del') value = own;
+        else {
+          value = list.next ?? own;
+          list.next = value + 1;
+        }
+      }
+      const task = TASK_RE.exec(item[2]);
+      list.items.push(
+        <li key={key} value={value} className={[mark, task ? 'task' : ''].filter(Boolean).join(' ') || undefined}>
+          {task && <input type="checkbox" checked={task[1] !== ' '} readOnly tabIndex={-1} />}
+          {inline(task ? task[2] : item[2], 0)}
+        </li>,
+      );
+      continue;
     }
     flush();
-    return out;
-  }, [src, prev, images]);
-  return <>{blocks}</>;
+    const h = /^(#{1,6})\s+(.*)$/.exec(l);
+    if (h) {
+      const body = inline(h[2], 0);
+      if (h[1].length === 1) out.push(<h2 key={key} className={mark}>{body}</h2>);
+      else if (h[1].length === 2) out.push(<h3 key={key} className={mark}>{body}</h3>);
+      else out.push(<h4 key={key} className={mark}>{body}</h4>);
+    } else if (l.trim()) out.push(<p key={key} className={mark}>{inline(l, 0)}</p>);
+  }
+  if (code) {
+    const c = code as { lang: string; lines: string[]; mark: Mark; key: string };
+    out.push(<CodeBlock key={c.key} code={c.lines.join('\n')} lang={c.lang} className={c.mark} />);
+  }
+  flush();
+  return out;
 }

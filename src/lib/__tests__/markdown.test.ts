@@ -1,0 +1,39 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  const store = new Map<string, string>();
+  const noop = () => undefined;
+  Object.assign(globalThis, {
+    document: { documentElement: {}, addEventListener: noop, removeEventListener: noop },
+    window: { location: { hash: '' }, addEventListener: noop, removeEventListener: noop },
+    localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) },
+  });
+});
+
+const { Md } = await import('../markdown');
+const html = (src: string, prev?: string) => renderToStaticMarkup(createElement(Md, { src, prev }));
+
+describe('Md diff rendering', () => {
+  it('marks a code block changed when a line inside it was only deleted', () => {
+    expect(html('```\na\n```', '```\na\nb\n```')).toContain('<pre class="plain boxed ins">');
+  });
+
+  it('keeps per-line marks inside quotes', () => {
+    const out = html('> a\n> c', '> a\n> b');
+    expect(out).toBe(
+      '<blockquote><p><span>a</span></p><p class="del"><span>b</span></p><p class="ins"><span>c</span></p></blockquote>',
+    );
+  });
+
+  it('shows a removed screenshot as a deleted line', () => {
+    expect(html('x', 'x\n![s](attachment:abc)')).toContain('<p class="del">![s](attachment:abc)</p>');
+  });
+
+  it('does not count deleted steps when numbering an ordered list', () => {
+    expect(html('1. a\n2. c', '1. a\n2. b\n2. c')).toBe(
+      '<ol><li value="1"><span>a</span></li><li value="2" class="del"><span>b</span></li><li value="2"><span>c</span></li></ol>',
+    );
+  });
+});
