@@ -917,6 +917,11 @@ impl Engine {
         self.inner.scheduler_status()
     }
 
+    /// 把还在缓冲里的运行日志立刻落库（进程马上要退出时用）。
+    pub fn flush_logs(&self) {
+        self.inner.flush_events();
+    }
+
     /// 停掉所有运行并等线程退出。
     pub fn shutdown(&self) {
         self.inner.shutdown.store(true, Ordering::SeqCst);
