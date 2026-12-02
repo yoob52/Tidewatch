@@ -32,6 +32,21 @@ jobs:
           cargo run -q --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p twctl -- doctor
           cargo run -q --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p twctl -- demo --repo . --agents mock
 
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: 安装 Tauri 的 Linux 依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
   frontend:
     name: 前端构建
     runs-on: ubuntu-latest

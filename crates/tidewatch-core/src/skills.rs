@@ -786,7 +786,7 @@ mod tests {
         );
         assert_eq!(parse_head_ref(&adv), Some(sha.to_ascii_lowercase()));
         assert_eq!(parse_head_ref("001e# service=git-upload-pack\n0000"), None);
-        assert!(valid_commit(&sha[..]));
+        assert!(valid_commit(sha));
         assert!(!valid_commit("HEAD"));
         assert!(!valid_commit("../../etc/passwd/0123456789abcdef01234567"));
         assert_eq!(

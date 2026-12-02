@@ -14,6 +14,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0008_task_guard.sql"),
     include_str!("../migrations/0009_task_effort.sql"),
     include_str!("../migrations/0010_workflow_profiles.sql"),
+    include_str!("../migrations/0011_schema_hygiene.sql"),
 ];
 
 /// 多线程共用的数据库：一个写连接（所有写和需要读到自己刚写内容的地方用 [`lock`]），
@@ -201,6 +202,73 @@ mod tests {
     fn in_memory_reads_use_the_writer() {
         let db = shared(open_in_memory().unwrap());
         assert!(matches!(read(&db), Reader::Writer(_)));
+    }
+
+    fn count(conn: &Connection, sql: &str) -> i64 {
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn hygiene_drops_dead_tables_and_cleans_orphans() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..10] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 10).unwrap();
+        conn.execute_batch(
+            "INSERT INTO run (id) VALUES ('r1');
+             INSERT INTO run_event (run_id, seq) VALUES ('r1', 1), ('gone', 1);
+             INSERT INTO task (id, ticket_id, kind, project_id, status) VALUES ('t1', 'k1', 'backend', 'p1', 'ready');
+             INSERT INTO task_dependency (task_id, depends_on_task_id) VALUES ('t1', 'gone');
+             INSERT INTO artifact (id, task_id) VALUES ('a1', 't1'), ('a2', 'gone');
+             INSERT INTO ticket (id, key, title, type, status, assignee_id) VALUES ('k1', 'TW-1', 't', 'bug', 'draft', 'nobody');",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        for t in [
+            "agent_instance",
+            "project_agent_instance",
+            "runtime_request",
+        ] {
+            let n = count(
+                &conn,
+                &format!("SELECT COUNT(*) FROM sqlite_master WHERE name = '{t}'"),
+            );
+            assert_eq!(n, 0, "{t}");
+        }
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM run_event"), 1);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM task_dependency"), 0);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM artifact"), 1);
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM ticket WHERE assignee_id IS NULL"
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn deleting_parents_cascades_to_children() {
+        let conn = open_in_memory().unwrap();
+        conn.execute_batch(
+            "INSERT INTO run (id) VALUES ('r1');
+             INSERT INTO run_event (run_id, seq) VALUES ('r1', 1);
+             INSERT INTO task (id, ticket_id, kind, project_id, status) VALUES ('t1', 'k1', 'backend', 'p1', 'ready'), ('t2', 'k1', 'backend', 'p1', 'ready');
+             INSERT INTO task_dependency (task_id, depends_on_task_id) VALUES ('t2', 't1');
+             INSERT INTO artifact (id, task_id) VALUES ('a1', 't1');
+             INSERT INTO ticket (id, key, title, type, status) VALUES ('k1', 'TW-1', 't', 'bug', 'draft');
+             INSERT INTO project (id, name, kind, local_path) VALUES ('p1', 'p', 'backend', '/tmp/p');
+             INSERT INTO ticket_project (ticket_id, project_id, role) VALUES ('k1', 'p1', 'backend');
+             DELETE FROM run WHERE id = 'r1';
+             DELETE FROM task WHERE id = 't1';
+             DELETE FROM project WHERE id = 'p1';",
+        )
+        .unwrap();
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM run_event"), 0);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM task_dependency"), 0);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM artifact"), 0);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM ticket_project"), 0);
     }
 
     #[test]
