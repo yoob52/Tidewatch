@@ -685,3 +685,9 @@ export function useNow(active: boolean): number {
 export function go(hash: string) {
   window.location.hash = hash;
 }
+
+/** 本地日期 YYYY-MM-DD；和统计里按本地时间分天的口径一致（toISOString 是 UTC 日期，东八区凌晨会错一天）。 */
+export function localDay(d: Date = new Date()): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}

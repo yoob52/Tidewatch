@@ -263,6 +263,7 @@ mark.hot{outline:2px solid var(--ink);outline-offset:1px}
 .rhead{display:flex;align-items:center;gap:8px;padding:12px 20px;border-bottom:1px solid var(--line);background:var(--surface)}
 .rhead h2{font:700 17px var(--font-serif);margin-top:3px}
 .rlog{flex:1;overflow:auto;padding:16px 24px 20px;display:flex;flex-direction:column;gap:8px}
+.rlog-row:not(:empty){padding-bottom:8px}
 .logi{display:grid;grid-template-columns:44px minmax(0,1fr);gap:10px;align-items:start}
 .logi time{font:500 10.5px/24px var(--font-mono);color:var(--ink-4);text-align:right}
 .logi.fresh{animation:rise .25s ease-out}
@@ -444,6 +445,7 @@ pre.plain.boxed{border:1px solid var(--line);border-radius:var(--r);background:v
 .rmain.compact .rhead h2{font-size:13px;margin-top:2px}
 .rmain.compact .rhead .row{gap:6px;flex-wrap:nowrap;overflow:hidden}
 .rmain.compact .rlog{padding:10px 12px 12px;gap:6px}
+.rmain.compact .rlog-row:not(:empty){padding-bottom:6px}
 .rmain.compact .logi{grid-template-columns:36px minmax(0,1fr);gap:6px}
 .rmain.compact .bubble{font-size:12px;padding:6px 10px}
 .rmain.compact .rfoot{padding:0 12px;height:28px;gap:10px;font-size:10.5px}

@@ -1367,4 +1367,6 @@ export const EN: Record<string, string> = {
   '工单的 Agent 设置': 'Ticket agent settings',
   '只影响之后开始的运行；子任务单独设了的以子任务为准。': 'Affects runs started from now on; tasks with their own setting keep it.',
   '跟随项目 / 全局默认（{0}）': 'Follow project / global default ({0})',
+  '页面出错了': 'Something went wrong on this page',
+  '重新加载窗口': 'Reload window',
 };

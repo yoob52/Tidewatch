@@ -1,6 +1,6 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useActiveTicket, ticketStageHash } from '../lib/activeTicket';
-import { useData } from '../lib/data';
+import { useData, useStats } from '../lib/data';
 import { tr } from '../lib/i18n';
 import { Icon } from '../lib/Icon';
 import {
@@ -15,6 +15,7 @@ import {
   fmtDur,
   fmtTok,
   go,
+  localDay,
   runActive,
   runSeconds,
   stageTone,
@@ -23,6 +24,10 @@ import {
 
 export function OverviewPage() {
   const { tickets, runs, projects, stats } = useData();
+  const { reloadStats } = useStats();
+  useEffect(() => {
+    void reloadStats();
+  }, [reloadStats]);
   const { activeTicket, setActiveTicketKey } = useActiveTicket();
   const activeRuns = useMemo(() => runs.filter((r) => runActive(r.status)), [runs]);
   const now = useNow(activeRuns.length > 0);
@@ -53,7 +58,7 @@ export function OverviewPage() {
   };
 
   const recentRuns = useMemo(() => (activeRuns.length ? activeRuns : runs.slice(0, 5)), [activeRuns, runs]);
-  const todayKey = new Date().toISOString().slice(0, 10);
+  const todayKey = localDay();
   const todayStat = stats.days.find((d) => d.day === todayKey);
   const todayCost = todayStat?.cost_usd ?? 0;
   const todayTokens = todayStat?.tokens ?? 0;

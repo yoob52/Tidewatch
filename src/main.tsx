@@ -5,6 +5,7 @@ import './styles/shell.css';
 import './styles/components.css';
 import './styles/pages.css';
 import { App } from './App';
+import { ErrorBoundary } from './lib/ErrorBoundary';
 import { api } from './lib/api';
 import { lang } from './lib/i18n';
 
@@ -18,6 +19,8 @@ for (const type of ['dragover', 'drop'] as const)
 
 createRoot(document.getElementById('app')!).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary full>
+      <App />
+    </ErrorBoundary>
   </StrictMode>,
 );

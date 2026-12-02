@@ -1,6 +1,7 @@
 import { tr } from '../lib/i18n';
 // 运行面板：单栏（左列表 + 右时间线）或四格并行；每轮运行都能直接追加指令
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { api, effectiveGuard, onEngine, type FollowupMode, type RunDetail, type RunEvent, type RunRow, type Task } from '../lib/api';
 import { useActiveTicket } from '../lib/activeTicket';
 import { useData } from '../lib/data';
@@ -329,12 +330,48 @@ function RunView({ runId, compact, picker, onOpen, onSingle }: { runId: string; 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runId]);
 
-  useEffect(() => {
-    const el = logRef.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [detail?.events.length, raw]);
+  // Agent 的最后一句话通常就是总结，不重复显示；用一遍扫描记下出现过的文本，避免逐条回头比对
+  const events = useMemo(() => {
+    const all = detail?.events ?? [];
+    if (raw) return all;
+    const texts = new Set<unknown>();
+    const out: RunEvent[] = [];
+    for (const e of all) {
+      if (e.type === 'text') texts.add(e.payload.text);
+      else if (e.type === 'finished' && texts.has(e.payload.summary)) continue;
+      out.push(e);
+    }
+    return out;
+  }, [detail?.events, raw]);
 
-  if (!current)
+  const r = current && { ...current, ...(detail && detail.run.id === current.id ? { prompt: detail.run.prompt } : {}) };
+  const active = !!r && runActive(r.status);
+  // 时间线按行虚拟滚动：开头的 Prompt / 排队提示、事件、结尾的错误 / 工作中提示都是一行
+  const head: ('prompt' | 'queued')[] = [];
+  if (r?.prompt) head.push('prompt');
+  if (r?.status === 'queued') head.push('queued');
+  const tail: ('error' | 'typing')[] = [];
+  if (r?.error && !active) tail.push('error');
+  if (active) tail.push('typing');
+  const rowCount = head.length + events.length + tail.length;
+  const rowKey = (i: number): string | number =>
+    i < head.length ? head[i] : i < head.length + events.length ? events[i - head.length].seq : tail[i - head.length - events.length];
+  const virt = useVirtualizer({
+    count: rowCount,
+    getScrollElement: () => logRef.current,
+    estimateSize: () => 32,
+    overscan: 12,
+    getItemKey: rowKey,
+    paddingStart: compact ? 10 : 16,
+    paddingEnd: compact ? 6 : 12,
+  });
+
+  useEffect(() => {
+    if (stick.current && rowCount > 0) virt.scrollToIndex(rowCount - 1, { align: 'end' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rowCount, raw]);
+
+  if (!current || !r)
     return (
       <section className={`rmain ${compact ? 'compact' : ''}`}>
         {picker && <header className="rhead">{picker}</header>}
@@ -342,8 +379,6 @@ function RunView({ runId, compact, picker, onOpen, onSingle }: { runId: string; 
       </section>
     );
 
-  const r = { ...current, ...(detail && detail.run.id === current.id ? { prompt: detail.run.prompt } : {}) };
-  const active = runActive(r.status);
   const start = parseTs(r.started_at ?? r.queued_at);
 
   const stop = async () => {
@@ -416,52 +451,75 @@ function RunView({ runId, compact, picker, onOpen, onSingle }: { runId: string; 
       <div
         className="rlog"
         ref={logRef}
+        style={{ paddingTop: 0, paddingBottom: 0 }}
         onScroll={(e) => {
           const el = e.currentTarget;
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
         }}
       >
-        {r.prompt && (
-          <div className="logi">
-            <time>00:00</time>
-            <details className="toolc">
-              <summary>
-                <Icon name="right" size={12} />
-                <b>Prompt</b>
-                <span className="arg">{r.prompt.split('\n')[0].slice(0, 80)}</span>
-              </summary>
-              <pre className="plain">{r.prompt}</pre>
-            </details>
-          </div>
-        )}
-        {r.status === 'queued' && (
-          <div className="logi msg">
-            <time />
-            <div className="bubble">{tr('等待空闲的并发名额。')}</div>
-          </div>
-        )}
-        {detail?.events
-          // Agent 的最后一句话通常就是总结，不重复显示
-          .filter((e, i, all) => raw || e.type !== 'finished' || !all.slice(0, i).some((x) => x.type === 'text' && x.payload.text === e.payload.summary))
-          .map((e) => <LogItem key={e.seq} e={e} start={start} raw={raw} />)}
-        {r.error && !active && (
-          <div className="logi sys" style={{ color: 'var(--cinnabar)' }}>
-            <time />
-            <div>
-              <Icon name="alert" size={12} />
-              {r.error}
-            </div>
-          </div>
-        )}
-        {active && (
-          <div className="logi typing">
-            <time />
-            <div>
-              <Ripple />
-              <span>{r.status === 'finalizing' ? tr('提交并运行检查') : r.status === 'stopping' ? tr('正在停止') : tr('Agent 工作中')}</span>
-            </div>
-          </div>
-        )}
+        <div style={{ height: virt.getTotalSize(), position: 'relative', width: '100%', flexShrink: 0 }}>
+          {virt.getVirtualItems().map((v) => {
+            const i = v.index;
+            const kind = i < head.length ? head[i] : i < head.length + events.length ? null : tail[i - head.length - events.length];
+            let row: ReactNode;
+            if (kind === 'prompt')
+              row = (
+                <div className="logi">
+                  <time>00:00</time>
+                  <details className="toolc">
+                    <summary>
+                      <Icon name="right" size={12} />
+                      <b>Prompt</b>
+                      <span className="arg">{(r.prompt ?? '').split('\n')[0].slice(0, 80)}</span>
+                    </summary>
+                    <pre className="plain">{r.prompt}</pre>
+                  </details>
+                </div>
+              );
+            else if (kind === 'queued')
+              row = (
+                <div className="logi msg">
+                  <time />
+                  <div className="bubble">{tr('等待空闲的并发名额。')}</div>
+                </div>
+              );
+            else if (kind === 'error')
+              row = (
+                <div className="logi sys" style={{ color: 'var(--cinnabar)' }}>
+                  <time />
+                  <div>
+                    <Icon name="alert" size={12} />
+                    {r.error}
+                  </div>
+                </div>
+              );
+            else if (kind === 'typing')
+              row = (
+                <div className="logi typing">
+                  <time />
+                  <div>
+                    <Ripple />
+                    <span>{r.status === 'finalizing' ? tr('提交并运行检查') : r.status === 'stopping' ? tr('正在停止') : tr('Agent 工作中')}</span>
+                  </div>
+                </div>
+              );
+            else {
+              const e = events[i - head.length];
+              row = <LogItem e={e} start={start} raw={raw} />;
+            }
+            return (
+              <div
+                key={v.key}
+                data-index={i}
+                ref={virt.measureElement}
+                className="rlog-row"
+                style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${v.start}px)` }}
+              >
+                {row}
+              </div>
+            );
+          })}
+        </div>
       </div>
       {r.task_id && <Composer key={r.id} r={r} compact={compact} onStarted={open} />}
       <footer className="rfoot mono">
