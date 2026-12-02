@@ -32,6 +32,23 @@ describe('inlineTokens', () => {
     expect(safeHref('#/ticket/T-1')).toBe('#/ticket/T-1');
   });
 
+  it('only links https URLs, since the desktop opener refuses anything else', () => {
+    expect(inlineTokens('http://a.dev and [m](mailto:x@y.z)')).toEqual([{ t: 'text', v: 'http://a.dev and m' }]);
+    expect(safeHref('HTTPS://a.dev/X')).toBe('https://a.dev/X');
+  });
+
+  it('keeps balanced parentheses in link targets', () => {
+    expect(inlineTokens('[w](https://e.org/wiki/A_(b))')).toEqual([
+      { t: 'link', href: 'https://e.org/wiki/A_(b)', c: [{ t: 'text', v: 'w' }] },
+    ]);
+  });
+
+  it('does not nest a link inside a link caption', () => {
+    expect(inlineTokens('[https://a.dev](https://a.dev)')).toEqual([
+      { t: 'link', href: 'https://a.dev', c: [{ t: 'text', v: 'https://a.dev' }] },
+    ]);
+  });
+
   it('keeps code spans literal', () => {
     expect(inlineTokens('`**not bold**`')).toEqual([{ t: 'code', v: '**not bold**' }]);
   });
