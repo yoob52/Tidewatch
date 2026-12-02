@@ -2,11 +2,11 @@
 //! 检查 → 验收 → 合并"，以及排队、幂等、失败、打回返工和孤儿恢复。Linux 与 Windows 都跑。
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tidewatch_core::db::{self, lock, Db};
 use tidewatch_core::engine::{
-    CodeReviewOptions, Engine, EngineConfig, EngineEvent, InlineComment, RejectInput, RunOverrides,
-    StartOptions, TicketRunOptions,
+    CleanupOptions, CodeReviewOptions, Engine, EngineConfig, EngineEvent, InlineComment,
+    RejectInput, RunOverrides, StartOptions, TicketRunOptions,
 };
 use tidewatch_core::git;
 use tidewatch_core::secrets::MemoryStore;
@@ -3016,4 +3016,97 @@ fn stage_verdict_reads_the_last_verdict_line() {
     );
     assert_eq!(workflows::verdict(""), None);
     assert_eq!(workflows::verdict("VERDICT: PASS\n补充一句说明"), None);
+}
+
+fn age(path: &Path, days: u64) {
+    std::fs::File::open(path)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60))
+        .unwrap();
+}
+
+#[test]
+fn cleanup_removes_old_logs_and_finished_or_orphan_worktrees() {
+    let f = fixture_with(1, None, |conn| {
+        let logs = Path::new(conn.path().unwrap())
+            .parent()
+            .unwrap()
+            .join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("startup.jsonl"), "x").unwrap();
+        age(&logs.join("startup.jsonl"), 40);
+    });
+    let data = f.repo.parent().unwrap().join("data");
+    let logs = data.join("logs");
+    f.wait_for("启动时按保留天数删旧日志", || {
+        !logs.join("startup.jsonl").exists()
+    });
+    let old = logs.join("old-run.jsonl");
+    let fresh = logs.join("fresh-run.jsonl");
+    std::fs::write(&old, "x").unwrap();
+    std::fs::write(&fresh, "y").unwrap();
+    age(&old, 40);
+
+    let wt_root = data.join("workspace/worktrees/demo");
+    let (_, done) = f.bug("已取消", "", "low");
+    let (_, dirty) = f.bug("有改动", "", "low");
+    let done_wt = wt_root.join("done");
+    let dirty_wt = wt_root.join("dirty");
+    let orphan_wt = wt_root.join("orphan");
+    git::worktree_add(&f.repo, &done_wt, "tw/done", "main").unwrap();
+    git::worktree_add(&f.repo, &dirty_wt, "tw/dirty", "main").unwrap();
+    git::worktree_add(&f.repo, &orphan_wt, "tw/orphan", "main").unwrap();
+    std::fs::write(dirty_wt.join("wip.txt"), "wip").unwrap();
+    {
+        let conn = lock(f.db());
+        for (id, p) in [(&done, &done_wt), (&dirty, &dirty_wt)] {
+            conn.execute(
+                "UPDATE task SET status = 'cancelled', worktree_path = ?2 WHERE id = ?1",
+                [id.as_str(), p.display().to_string().as_str()],
+            )
+            .unwrap();
+        }
+    }
+
+    let preview = f
+        .engine
+        .cleanup(&CleanupOptions {
+            dry_run: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(preview.logs_removed, 1);
+    assert_eq!(
+        preview.worktrees_removed,
+        vec![done_wt.display().to_string()]
+    );
+    assert!(old.exists() && done_wt.exists());
+
+    let report = f.engine.cleanup(&CleanupOptions::default()).unwrap();
+    assert_eq!(report.retention_days, 30);
+    assert_eq!(report.logs_removed, 1);
+    assert!(!old.exists() && fresh.exists());
+    assert_eq!(
+        report.worktrees_removed,
+        vec![done_wt.display().to_string()]
+    );
+    assert!(!done_wt.exists() && dirty_wt.exists() && orphan_wt.exists());
+    assert!(f.task(&done).worktree_path.is_none());
+    assert!(f.task(&dirty).worktree_path.is_some());
+    let skipped: Vec<&str> = report
+        .worktrees_skipped
+        .iter()
+        .map(|s| s.path.as_str())
+        .collect();
+    assert!(skipped.contains(&dirty_wt.display().to_string().as_str()));
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+
+    // 孤儿 worktree 放久了才回收
+    #[cfg(unix)]
+    {
+        age(&orphan_wt, 2);
+        let report = f.engine.cleanup(&CleanupOptions::default()).unwrap();
+        assert_eq!(report.worktrees_removed.len(), 1);
+        assert!(!orphan_wt.exists());
+    }
 }

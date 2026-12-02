@@ -291,6 +291,7 @@ pub fn run() {
             commands::runs::scheduler_pause,
             commands::runs::scheduler_resume,
             commands::runs::scheduler_status,
+            commands::maintenance::maintenance_cleanup,
             commands::skills::skills_installed,
             commands::skills::skills_market,
             commands::skills::skills_preview,

@@ -1,4 +1,5 @@
 //! 暴露给界面的 Tauri 命令，按领域分文件。
+pub mod maintenance;
 pub mod projects;
 pub mod review;
 pub mod runs;

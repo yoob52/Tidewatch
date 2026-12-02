@@ -345,6 +345,12 @@ impl Engine {
         let event_writer = std::thread::Builder::new()
             .name("tw-events".into())
             .spawn(move || writer.event_loop())?;
+        let retention = inner.clone();
+        std::thread::Builder::new()
+            .name("tw-log-retention".into())
+            .spawn(move || {
+                let _ = retention.apply_log_retention();
+            })?;
         let sched = inner.clone();
         let handle = std::thread::Builder::new()
             .name("tw-scheduler".into())
@@ -514,10 +520,12 @@ impl Drop for Engine {
 mod events;
 mod executor;
 mod lifecycle;
+mod maintenance;
 mod plan;
 mod pr;
 mod scheduler;
 pub use executor::{run_shell, ShellResult};
+pub use maintenance::{CleanupOptions, CleanupReport, SkippedWorktree};
 use plan::*;
 use scheduler::*;
 

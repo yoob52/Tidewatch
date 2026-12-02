@@ -56,6 +56,7 @@
 | `GET /runs/{id}`、`GET /runs/{id}/events?after=` | 任意 | 运行与事件 |
 | `POST /runs/{id}/stop` | member | 停止运行 |
 | `GET /questions`、`POST /questions/{id}/answer` | 任意 / member | Agent 提的问题与回答 |
+| `POST /maintenance/cleanup` | owner | 一键清理：删超过保留天数的原始运行日志、回收已合并 / 已取消和孤儿 worktree。可带 `logs`、`worktrees`（默认都为 `true`）、`retention_days`（默认用设置里的天数）、`dry_run`（只统计不删）；有未提交改动的 worktree 会跳过 |
 
 `{id}` 处工单可以用编号（`TW-12`）。
 

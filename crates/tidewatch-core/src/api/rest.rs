@@ -3,7 +3,7 @@
 //! owner 还能合并、以 full_auto 开始、查看成员。
 use super::{ApiError, ApiResult};
 use crate::db::{lock, read};
-use crate::engine::{Engine, RejectInput, StartOptions};
+use crate::engine::{CleanupOptions, Engine, RejectInput, StartOptions};
 use crate::store::members::{self, Member};
 use crate::store::tickets::{self, Ticket, TicketInput, TicketProject};
 use crate::store::{projects, questions, runs, tasks, with_member, workflows};
@@ -382,6 +382,16 @@ pub(super) fn handle(
         ("POST", ["scheduler", "resume"]) => {
             writer(m)?;
             ok(json!(engine.resume_scheduler()?))
+        }
+        ("POST", ["maintenance", "cleanup"]) => {
+            owner(m)?;
+            let opts: CleanupOptions = if body.is_null() {
+                CleanupOptions::default()
+            } else {
+                serde_json::from_value(body)
+                    .map_err(|e| ApiError::new(400, format!("清理参数无效：{e}")))?
+            };
+            ok(json!(engine.cleanup(&opts)?))
         }
         ("GET", ["questions"]) => ok(json!(questions::list_open(&read(engine.db()))?)),
         ("POST", ["questions", id, "answer"]) => {

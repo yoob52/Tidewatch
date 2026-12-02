@@ -50,6 +50,8 @@ pub struct Settings {
     pub api_port: u16,
     /// 接口监听所有网卡（局域网里的其他人可以用令牌访问）；否则只监听 127.0.0.1。
     pub api_remote: bool,
+    /// 原始运行日志（`logs/` 下的文件）保留天数，启动时和一键清理时删掉更早的；0 表示一直保留。
+    pub log_retention_days: u32,
 }
 
 impl Settings {
@@ -94,6 +96,7 @@ impl Default for Settings {
             api_enabled: false,
             api_port: 47600,
             api_remote: false,
+            log_retention_days: 30,
         }
     }
 }
