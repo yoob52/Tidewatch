@@ -211,9 +211,6 @@ impl Inner {
             if !repo.exists() {
                 continue;
             }
-            if !dry_run {
-                let _ = git::git(&repo, &["worktree", "prune"]);
-            }
             let Ok(list) = git::worktree_list(&repo) else {
                 continue;
             };
