@@ -20,27 +20,28 @@ docs/
 │   └── features.md              # 功能清单与分级
 ├── 02-workflow/
 │   ├── ticket-model.md          # 工单 / 子任务 / 版本模型
-│   ├── workflow.md              # 状态机与流转规则
+│   ├── workflow.md              # 状态机、流转规则、流程模板（五个挂点 / 三种环节）
 │   ├── prd-review.md            # PRD 预审与人工审核
 │   ├── ticket-sources.md        # 工单来源与导入
 │   └── prd-images.md            # PRD 图片：存储、引用、权威图与参考图
 ├── 03-agent/
 │   ├── agent-adapter.md         # Agent 适配层
 │   ├── providers.md             # 自定义 Provider
-│   ├── execution.md             # 执行、隔离、观测、测试、合并
+│   ├── execution.md             # 执行、隔离、观测、测试、合并、日志保留与清理
 │   ├── prompt-context.md        # Prompt 模板与上下文组装
-│   └── agent-management.md      # Agent 实例、能力、运行模型、交接、审批（参考 T3 Code）
+│   └── agent-management.md      # Agent 能力矩阵（当前实现）与实例、交接、审批设计（参考 T3 Code）
 ├── 04-architecture/
-│   ├── overview.md              # 总体架构
-│   ├── data-model.md            # 数据模型
+│   ├── overview.md              # 技术选型、代码结构（engine/、commands/、前端）、发版与 CI
+│   ├── data-model.md            # 数据模型与迁移（含 0011 数据整理）
 │   ├── security-storage.md      # 安全与本地存储
 │   └── local-api.md             # 本地 HTTP / MCP 接口、成员与角色（M4）
 ├── 05-ui/
-│   └── ui-design.md             # 界面与交互
+│   └── ui-design.md             # 界面、设置分区、路由
 ├── 06-roadmap/
 │   ├── roadmap.md               # 里程碑
 │   ├── ui-ux-unified-roadmap.md # 统一工作台 UI/UX 差距分析与演进路线图
 │   └── open-questions.md        # 待决问题
+├── images/                      # README 与文档用的界面截图
 └── adr/                         # 架构决策记录
     ├── 0001-desktop-shell-tauri.md
     ├── 0002-agents-as-cli-subprocess.md

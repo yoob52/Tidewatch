@@ -2,7 +2,27 @@
 
 > 参考对象：[T3 Code](https://t3.codes/)（[pingdotgg/t3code](https://github.com/pingdotgg/t3code)），一个开源的"编码 Agent 控制台"，同时驱动 Claude Code、Codex 等十余种本地 Agent。本文只取它在 **Agent 管理** 上经过验证的做法，按观澜的场景（单机 Windows、工单驱动、Claude Code + Codex）裁剪。
 >
-> 本文全部内容为 **【建议】**，待需求方确认后再改为【已确认】；**不涉及实现**，实现前仍需按 [待决问题](../06-roadmap/open-questions.md) 逐项验证。
+> 本文大部分内容是设计阶段的 **【建议】**。已经落地的部分见下面「当前实现」；没落地的（Agent 实例、运行时请求等）以本文为设计参考，实现前仍需按 [待决问题](../06-roadmap/open-questions.md) 逐项验证。
+
+## 当前实现（v0.1.x）
+
+- **按种类配置，不做实例**：Agent 由 `agent_kind` 区分，目前支持 `claude_code`、`codex`、`opencode`、`gemini`、`aider`，外加不花钱的演示 Agent `mock`。适配器在 `crates/tidewatch-core/src/agent/`。§2 设计的 `agent_instance` / `project_agent_instance` 和 §5.2 的 `runtime_request` 表没有用上，已在迁移 `0011_schema_hygiene.sql` 中删除。
+- **能力矩阵**：设置 › 本机环境 里展示每种 Agent 的能力（`src/pages/settings/AgentMatrix.tsx`），未安装的 Agent 置灰。每格是「支持 / 部分 / 不支持」，悬停看说明：
+
+| 能力 | 含义 |
+| --- | --- |
+| 结构化事件 | 输出 JSON 事件流，能看到工具调用和改动文件 |
+| 续接会话 | 中断或追问后接着上一轮会话继续 |
+| 运行中引导 | 运行时追加指令，不用停下重开 |
+| 参考图 | PRD 里的截图能作为图片发给 Agent |
+| 权限档位 | 只读 / 可改 worktree / 全自动三档都能对应到 Agent 自己的沙箱 |
+| MCP | 能接入观澜的 MCP 工具（读工单、回答问题） |
+| 花费上报 | 运行结束时报告美元花费；没有的只按 Token 统计 |
+| 推理强度 | 可以按子任务设置推理强度 |
+
+- **提问**：Agent 通过观澜的 MCP 工具向人提问（`question` 表），在工单与运行面板里回答；不做 §5 的逐项审批通道。
+- **危险命令拦截**：`guard.rs` 先按 shell 语法切分命令（引号、管道、`&&` / `;`），再匹配危险模式，减少误报。
+
 
 ## 1. 先说结论：采纳什么、不采纳什么
 
