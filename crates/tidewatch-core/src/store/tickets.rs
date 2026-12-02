@@ -485,6 +485,11 @@ pub fn transition(conn: &mut Connection, id: &str, to: &str) -> Result<Ticket> {
         && super::workflows::effective(conn, &t)?.skip_review;
     if !fast {
         workflow::check_ticket_transition(&t.kind, &t.status, to, t.cancelled_from.as_deref())?;
+        if t.status == "draft" && to == "developing" {
+            return Err(Error::invalid(
+                "这张工单的工作流不允许跳过预审，要先预审、定稿。",
+            ));
+        }
     }
     if t.status == "draft" && matches!(to, "ai_review" | "developing") {
         super::workflows::check_gate(conn, &t, "before_review")?;

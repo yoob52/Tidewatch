@@ -340,6 +340,7 @@ impl Engine {
     ) -> Result<Engine> {
         let instance_lock = lock_data_dir(&cfg.data_dir)?;
         runs::recover_orphans(&mut lock(&db))?;
+        workflows::recover_running(&lock(&db))?;
         ticket_flow::recover(&mut lock(&db))?;
         let inner = Arc::new(Inner {
             db,

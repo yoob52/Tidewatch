@@ -438,6 +438,17 @@ pub fn run(mut args: MockArgs) -> i32 {
     } else {
         format!("已在 TIDEWATCH_DEMO.md 追加 {} 条记录。", args.steps)
     };
+    // 工作流 AI 环节要最后一行写结论；`[mock:findings=N]`（N>0）给出阻塞结论
+    let summary = if prompt.contains("`VERDICT: PASS`") {
+        let block = marker(&prompt, "findings").is_some_and(|n| n > 0);
+        format!(
+            "{summary}\n问题：{}\nVERDICT: {}",
+            if block { "有阻塞问题" } else { "无" },
+            if block { "BLOCK" } else { "PASS" }
+        )
+    } else {
+        summary
+    };
     let summary = match mcp_note {
         Some(note) => format!("{summary} {note}"),
         None => summary,

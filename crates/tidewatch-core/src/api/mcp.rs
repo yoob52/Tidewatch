@@ -402,7 +402,7 @@ fn call(engine: &Arc<Engine>, caller: &Caller, name: &str, args: &Value) -> ApiR
                 return Err(ApiError::forbidden());
             }
             let id = tickets::get(&read(engine.db()), need(args, "ticket")?)?.id;
-            crate::store::with_actor(&m.name, || -> ApiResult<Value> {
+            crate::store::with_member(&m.name, &m.role, || -> ApiResult<Value> {
                 Ok(match name {
                     "tw_stage_pass" => json!(engine.pass_stage(
                         &id,

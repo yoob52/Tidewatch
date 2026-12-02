@@ -860,7 +860,7 @@ impl Engine {
                     "还没有子任务。先确认拆分建议，或手动添加子任务。",
                 ));
             }
-            let default_permission = settings::get(&conn)?.default_permission;
+            let default_permission = workflows::effective(&conn, &ticket)?.default_permission;
             let mut startable: Vec<String> = vec![];
             let mut waiting = 0;
             let mut deferred = false;
@@ -1539,9 +1539,11 @@ fn finish_agent_stage(
     let ticket = tickets::get(conn, &ticket_id)?;
     let def = workflows::stage_def(conn, &ticket, &stage_id)?;
     let (status, text) = match output {
-        Ok(text) if text.contains("VERDICT: BLOCK") => ("rejected", text),
-        Ok(text) if def.auto_pass => ("passed", text),
-        Ok(text) => ("pending", text),
+        Ok(text) => match workflows::verdict(text) {
+            Some(false) => ("rejected", text),
+            Some(true) if def.auto_pass => ("passed", text),
+            _ => ("pending", text),
+        },
         Err(e) => ("rejected", e),
     };
     conclude_stage(conn, &ticket_id, &stage_id, status, text, Some(run_id))
@@ -1573,7 +1575,16 @@ impl Inner {
             let def = workflows::stage_def(&conn, &ticket, stage_id)?;
             if def.kind() == "command" {
                 let project = ticket_project(&conn, &ticket)?;
-                workflows::record(&conn, &ticket.id, stage_id, "running", None, None, None)?;
+                let attempt = format!("{}{}", workflows::COMMAND_ATTEMPT, crate::util::new_id());
+                workflows::record(
+                    &conn,
+                    &ticket.id,
+                    stage_id,
+                    "running",
+                    None,
+                    None,
+                    Some(&attempt),
+                )?;
                 add_timeline(
                     &conn,
                     &ticket.id,
@@ -1614,7 +1625,7 @@ impl Inner {
                         ),
                         Err(e) => ("rejected", e.to_string()),
                     };
-                    inner.finish_command_stage(&tid, &sid, status, &output);
+                    inner.finish_command_stage(&tid, &sid, &attempt, status, &output);
                 });
             } else {
                 let options = TicketRunOptions {
@@ -1678,6 +1689,7 @@ impl Inner {
         self: &Arc<Self>,
         ticket_id: &str,
         stage_id: &str,
+        attempt: &str,
         status: &str,
         output: &str,
     ) {
@@ -1685,8 +1697,8 @@ impl Inner {
             let mut conn = lock(&self.db);
             if running_stage(
                 &conn,
-                "ticket_id = ?1 AND stage_id = ?2",
-                &[&ticket_id, &stage_id],
+                "ticket_id = ?1 AND stage_id = ?2 AND run_id = ?3",
+                &[&ticket_id, &stage_id, &attempt],
             )?
             .is_none()
             {

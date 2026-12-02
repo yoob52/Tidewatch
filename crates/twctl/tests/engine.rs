@@ -2998,3 +2998,21 @@ fn workflow_profiles_match_snapshot_and_run_auto_stages() {
             && kinds.contains(&"stage_finished".to_string())
     );
 }
+
+#[test]
+fn stage_verdict_reads_the_last_verdict_line() {
+    assert_eq!(workflows::verdict("问题：无\nVERDICT: PASS"), Some(true));
+    assert_eq!(
+        workflows::verdict("问题：无\n`VERDICT: BLOCK`\n"),
+        Some(false)
+    );
+    assert_eq!(
+        workflows::verdict("上次写了 `VERDICT: BLOCK`，现在修好了\nVERDICT: PASS"),
+        Some(true)
+    );
+    assert_eq!(
+        workflows::verdict("说明里提到 VERDICT: PASS 但没写结论"),
+        None
+    );
+    assert_eq!(workflows::verdict(""), None);
+}

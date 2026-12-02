@@ -6,7 +6,7 @@ use crate::db::{lock, read};
 use crate::engine::{Engine, RejectInput, StartOptions};
 use crate::store::members::{self, Member};
 use crate::store::tickets::{self, Ticket, TicketInput, TicketProject};
-use crate::store::{projects, questions, runs, tasks, with_actor, workflows};
+use crate::store::{projects, questions, runs, tasks, with_member, workflows};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -127,7 +127,7 @@ pub(super) fn create_ticket(engine: &Engine, m: &Member, body: &Value) -> ApiRes
         workflow_id: text(body, "workflow_id").map(String::from),
         ..Default::default()
     };
-    let t = with_actor(&m.name, || tickets::create(&mut conn, input))?;
+    let t = with_member(&m.name, &m.role, || tickets::create(&mut conn, input))?;
     drop(conn);
     engine.ticket_changed(&t.id);
     Ok(t)
@@ -165,7 +165,7 @@ pub(super) fn handle(
     let seg: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     let ok = |v: Value| Ok((200, v));
     // 这次请求里写下的时间线事件都记在这个成员名下
-    with_actor(&m.name, || match (method, seg.as_slice()) {
+    with_member(&m.name, &m.role, || match (method, seg.as_slice()) {
         ("GET", ["me"]) => ok(json!({ "id": m.id, "name": m.name, "role": m.role })),
         ("GET", ["members"]) => {
             // 普通成员只看得到名字（指派要用）；令牌末位和最近访问时间只给 owner

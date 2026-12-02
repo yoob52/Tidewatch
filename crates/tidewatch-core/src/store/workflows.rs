@@ -20,6 +20,8 @@ pub const GATES: &[&str] = &[
     "before_merge",
     "before_done",
 ];
+/// 命令门禁执行中时 `run_id` 里记的这一次执行的标记前缀（不是真的运行）。
+pub const COMMAND_ATTEMPT: &str = "cmd-";
 pub const STAGE_KINDS: &[&str] = &["human", "agent", "command"];
 /// 打回时能退到的状态。
 pub const REWORK_TARGETS: &[&str] = &["draft", "human_review", "developing"];
@@ -593,9 +595,33 @@ pub fn set_ticket_workflow(
             crate::workflow::ticket_status_label(&t.status)
         )));
     }
+    if t.status != "draft" && actor_role(conn)?.is_some_and(|r| r != "owner") {
+        return Err(Error::invalid("工单已经开始流转，只有所有者能换工作流。"));
+    }
+    let old = snapshot_of(conn, &t)?
+        .map(|s| s.config.stages)
+        .unwrap_or_default();
     assign(conn, &t.id, workflow_id)?;
     let after = tickets::get(conn, &t.id)?;
-    let name = snapshot_of(conn, &after)?.map(|s| s.name);
+    let snap = snapshot_of(conn, &after)?;
+    let new = snap
+        .as_ref()
+        .map(|s| s.config.stages.clone())
+        .unwrap_or_default();
+    // 环节定义变了（或换成别的模板）的记录作废，免得旧结果顶替新检查
+    for r in records(conn, &t.id)? {
+        let same = old
+            .iter()
+            .find(|s| s.id == r.stage_id)
+            .is_some_and(|o| new.contains(o));
+        if !same {
+            conn.execute(
+                "DELETE FROM ticket_stage WHERE ticket_id = ?1 AND stage_id = ?2",
+                [&t.id, &r.stage_id],
+            )?;
+        }
+    }
+    let name = snap.map(|s| s.name);
     add_timeline(
         conn,
         &t.id,
@@ -720,7 +746,9 @@ pub fn stages_of(conn: &Connection, t: &Ticket) -> Result<Vec<StageState>> {
             actor: rec.and_then(|r| r.actor.clone()),
             note: rec.and_then(|r| r.note.clone()),
             output: rec.and_then(|r| r.output.clone()),
-            run_id: rec.and_then(|r| r.run_id.clone()),
+            run_id: rec
+                .and_then(|r| r.run_id.clone())
+                .filter(|r| !r.starts_with(COMMAND_ATTEMPT)),
             status,
             kind: s.kind().to_string(),
             id: s.id,
@@ -762,19 +790,42 @@ pub fn can_auto_done(conn: &Connection, t: &Ticket) -> Result<bool> {
     Ok(effective(conn, t)?.auto_done && pending(conn, t, "before_done")?.is_empty())
 }
 
+/// 当前操作人的角色；本机操作为 `None`。只知道名字时按同名成员里权限最低的算。
+fn actor_role(conn: &Connection) -> Result<Option<String>> {
+    let Some(actor) = super::current_actor() else {
+        return Ok(None);
+    };
+    if let Some(role) = super::current_role() {
+        return Ok(Some(role));
+    }
+    let roles: Vec<String> = super::members::list(conn)?
+        .into_iter()
+        .filter(|m| m.name == actor)
+        .map(|m| m.role)
+        .collect();
+    let role = if roles.is_empty() {
+        ""
+    } else if roles.iter().all(|r| r == "owner") {
+        "owner"
+    } else if roles
+        .iter()
+        .all(|r| matches!(r.as_str(), "owner" | "member"))
+    {
+        "member"
+    } else {
+        "viewer"
+    };
+    Ok(Some(role.to_string()))
+}
+
 /// 当前操作人能不能审批这个环节。本机操作（没有成员身份）视为所有者。
 fn check_approver(conn: &Connection, s: &StageState) -> Result<()> {
     if s.approver_role.is_empty() {
         return Ok(());
     }
-    let Some(actor) = super::current_actor() else {
+    let Some(role) = actor_role(conn)? else {
         return Ok(());
     };
-    let role = super::members::list(conn)?
-        .into_iter()
-        .find(|m| m.name == actor)
-        .map(|m| m.role)
-        .unwrap_or_default();
     let ok = match s.approver_role.as_str() {
         "owner" => role == "owner",
         _ => matches!(role.as_str(), "owner" | "member"),
@@ -988,11 +1039,33 @@ pub fn reset(conn: &Connection, t: &Ticket, to: &str) -> Result<()> {
     Ok(())
 }
 
+/// 启动时把上次没跑完的环节记成没通过，可以重跑。
+pub fn recover_running(conn: &Connection) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE ticket_stage SET status = 'rejected', note = '应用重启，执行被中断，可以重跑。', passed_at = ?1
+         WHERE status = 'running'",
+        [crate::util::now()],
+    )?)
+}
+
+/// AI 环节输出的结论：最后一行单独写的 `VERDICT: PASS` / `VERDICT: BLOCK`。
+pub fn verdict(output: &str) -> Option<bool> {
+    output.lines().rev().find_map(|l| {
+        match l.trim().trim_matches(|c| c == '`' || c == '*').trim() {
+            "VERDICT: PASS" => Some(true),
+            "VERDICT: BLOCK" => Some(false),
+            _ => None,
+        }
+    })
+}
+
 /// 现在轮到、由引擎执行的环节（AI / 命令，还没开始执行的）。
 pub fn runnable(conn: &Connection, t: &Ticket) -> Result<Vec<Stage>> {
     let ids: Vec<String> = stages_of(conn, t)?
         .into_iter()
-        .filter(|s| s.current && s.status == "pending" && s.kind != "human")
+        .filter(|s| {
+            s.current && s.status == "pending" && s.decided_at.is_none() && s.kind != "human"
+        })
         .map(|s| s.id)
         .collect();
     let Some(snap) = snapshot_of(conn, t)? else {
