@@ -47,4 +47,16 @@ describe('Md diff rendering', () => {
       '<ol><li value="1"><span>a</span></li><li value="2" class="del"><span>b</span></li><li value="2"><span>c</span></li></ol>',
     );
   });
+
+  it('only treats lines as deleted code when they were inside a fence before', () => {
+    const out = html('a\nbody', 'a\n```\nbody\n```\n# gone');
+    expect(out).not.toContain('<pre');
+    expect(out).toContain('<h2 class="del"><span>gone</span></h2>');
+  });
+
+  it('keeps numbering a list split only by a deleted code block', () => {
+    expect(html('1. a\n1. b', '1. a\n```\nx\n```\n1. b')).toBe(
+      '<ol><li value="1"><span>a</span></li></ol><pre class="plain boxed del">x</pre><ol><li value="2"><span>b</span></li></ol>',
+    );
+  });
 });

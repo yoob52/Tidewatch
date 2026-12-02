@@ -129,10 +129,17 @@ function renderLines(lines: Line[], images?: ImageActions): ReactNode[] {
   let quote: Line[] = [];
   let code: { lang: string; lines: string[]; mark: Mark; key: string } | null = null;
   let delCode: { lang: string; lines: string[]; key: string } | null = null;
+  // 按上一版的结构判断删掉的行是否在代码块里；ins 行上一版没有，不参与
+  let prevInCode = false;
+  // 只隔着删掉的内容时，后面的有序列表接着编号
+  let carryNext: number | null = null;
   const pushDelCode = () => {
     if (!delCode) return;
-    out.push(<CodeBlock key={delCode.key} code={delCode.lines.join('\n')} lang={delCode.lang} className="del" />);
+    const c = delCode;
     delCode = null;
+    if (!c.lines.length) return;
+    flush();
+    out.push(<CodeBlock key={c.key} code={c.lines.join('\n')} lang={c.lang} className="del" />);
   };
   const flushList = () => {
     if (!list) return;
@@ -144,6 +151,7 @@ function renderLines(lines: Line[], images?: ImageActions): ReactNode[] {
         <ul key={key}>{list.items}</ul>
       ),
     );
+    carryNext = list.ordered ? list.next : null;
     list = null;
   };
   const flushTable = () => {
@@ -195,14 +203,22 @@ function renderLines(lines: Line[], images?: ImageActions): ReactNode[] {
 
   for (const { text: l, mark, key } of lines) {
     const fence = FENCE_RE.exec(l);
-    if (delCode) {
-      if (mark === 'del') {
-        if (fence && !fence[1]) pushDelCode();
-        else delCode.lines.push(l);
-        continue;
+    const wasInCode = prevInCode;
+    if (fence && mark !== 'ins') prevInCode = !prevInCode;
+    if (mark === 'del' && (fence || wasInCode)) {
+      // 删掉的代码按原样显示成删除，别当 Markdown 解析
+      if (code) code.mark = 'ins';
+      else if (fence) {
+        pushDelCode();
+        if (prevInCode) delCode = { lang: fence[1], lines: [], key };
+      } else {
+        delCode ??= { lang: '', lines: [], key };
+        delCode.lines.push(l);
       }
-      pushDelCode();
+      continue;
     }
+    pushDelCode();
+    if (mark !== 'del' && l.trim() && !ITEM_RE.test(l)) carryNext = null;
     if (code) {
       // 代码块按整块标：块里有增删就整块标成改过
       if (mark === 'del') {
@@ -220,11 +236,6 @@ function renderLines(lines: Line[], images?: ImageActions): ReactNode[] {
     }
     if (fence) {
       flush();
-      if (mark === 'del') {
-        // 整块删掉的代码按原样显示成删除，别当 Markdown 解析
-        delCode = { lang: fence[1], lines: [], key };
-        continue;
-      }
       code = { lang: fence[1], lines: [], mark, key };
       continue;
     }
@@ -263,7 +274,10 @@ function renderLines(lines: Line[], images?: ImageActions): ReactNode[] {
     if (item) {
       const ordered = /\d/.test(item[1]);
       if (list && list.ordered !== ordered) flushList();
-      if (!list) list = { ordered, next: null, items: [] };
+      if (!list) {
+        list = { ordered, next: ordered ? carryNext : null, items: [] };
+        carryNext = null;
+      }
       let value: number | undefined;
       if (ordered) {
         const own = parseInt(item[1], 10) || 1;
