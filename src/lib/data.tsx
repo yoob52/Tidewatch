@@ -65,7 +65,7 @@ export function useData(): AppData {
 const onAnyChange = (ev: EngineEvent) => ev.type === 'changed';
 // 不带工单 / 子任务 / 运行的「有变化」是全局变化（比如本地 REST 改了设置或项目）
 const onGlobalChange = (ev: EngineEvent) => ev.type === 'changed' && !ev.ticket_id && !ev.task_id && !ev.run_id;
-const onRunFinished = (ev: EngineEvent) => ev.type === 'run_finished';
+const never = () => false;
 
 export function DataProvider({ children }: { children: ReactNode }) {
   const live = useLoad(async () => {
@@ -76,7 +76,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
     const [projects, providers, settings] = await Promise.all([api.projectList(), api.providerList(), api.settingsGet()]);
     return { projects, providers, settings };
   }, [], onGlobalChange);
-  const stats = useLoad(() => api.statsGet(), [], onRunFinished);
+  // 统计不跟事件走：由下面的「运行结束」检测、页面打开和显式 reload 触发
+  const stats = useLoad(() => api.statsGet(), [], never);
 
   const reloadLive = live.reload;
   const reloadConfig = config.reload;
@@ -84,7 +85,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const reload = useCallback(async () => {
     await Promise.all([reloadLive(), reloadConfig(), reloadStats()]);
   }, [reloadLive, reloadConfig, reloadStats]);
-  // 预审、拆分这类工单级运行结束时不发 run_finished：看到任何一轮运行从进行中变成结束就重算统计
+  // 任何一轮运行（含预审、拆分这类不发 run_finished 的工单级运行）从进行中变成结束就重算统计
   const activeRuns = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!live.data) return;
