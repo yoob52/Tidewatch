@@ -133,6 +133,7 @@ function renderLines(lines: Line[], images?: ImageActions): ReactNode[] {
   let prevInCode = false;
   // 只隔着删掉的内容时，后面的有序列表接着编号
   let carryNext: number | null = null;
+  let lineIsContent = false;
   const pushDelCode = () => {
     if (!delCode) return;
     const c = delCode;
@@ -151,7 +152,7 @@ function renderLines(lines: Line[], images?: ImageActions): ReactNode[] {
         <ul key={key}>{list.items}</ul>
       ),
     );
-    carryNext = list.ordered ? list.next : null;
+    carryNext = list.ordered && !lineIsContent ? list.next : null;
     list = null;
   };
   const flushTable = () => {
@@ -218,7 +219,8 @@ function renderLines(lines: Line[], images?: ImageActions): ReactNode[] {
       continue;
     }
     pushDelCode();
-    if (mark !== 'del' && l.trim() && !ITEM_RE.test(l)) carryNext = null;
+    lineIsContent = mark !== 'del' && !!l.trim() && !ITEM_RE.test(l);
+    if (lineIsContent) carryNext = null;
     if (code) {
       // 代码块按整块标：块里有增删就整块标成改过
       if (mark === 'del') {

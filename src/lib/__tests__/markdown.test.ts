@@ -59,4 +59,10 @@ describe('Md diff rendering', () => {
       '<ol><li value="1"><span>a</span></li></ol><pre class="plain boxed del">x</pre><ol><li value="2"><span>b</span></li></ol>',
     );
   });
+
+  it('restarts numbering after a heading that directly follows a list', () => {
+    expect(html('1. a\n## H\n1. b')).toBe(
+      '<ol><li value="1"><span>a</span></li></ol><h3><span>H</span></h3><ol><li value="1"><span>b</span></li></ol>',
+    );
+  });
 });
