@@ -103,16 +103,33 @@ fn split(c: &str) -> Vec<Segment> {
 /// 跳过环境变量赋值和 env / nohup / time 这类前缀后的命令，返回 (命令名, 其后参数)。
 fn command(seg: &Segment) -> Option<(&str, &[String])> {
     let mut i = 0;
+    // 正在跳过参数的包装命令（命令已转小写，所以 env -C 和 xargs -I 都写成小写）
+    let mut wrapper: Option<&str> = None;
     while let Some(w) = seg.words.get(i) {
         let is_assign = w.split_once('=').is_some_and(|(k, _)| {
             !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_')
         });
-        if is_assign
-            || matches!(
-                w.as_str(),
-                "env" | "nohup" | "time" | "command" | "exec" | "xargs" | "$"
-            )
-        {
+        if let Some(wr) = wrapper.filter(|_| w.starts_with('-') && w.len() > 1) {
+            let takes_value = match wr {
+                "env" => matches!(w.as_str(), "-u" | "--unset" | "-c" | "--chdir"),
+                "xargs" => matches!(
+                    w.as_str(),
+                    "-i" | "-n" | "-p" | "-l" | "-d" | "-s" | "-e" | "-a"
+                ),
+                _ => false,
+            };
+            i += if takes_value { 2 } else { 1 };
+            continue;
+        }
+        if is_assign {
+            i += 1;
+            continue;
+        }
+        if matches!(
+            w.as_str(),
+            "env" | "nohup" | "time" | "command" | "exec" | "xargs" | "$"
+        ) {
+            wrapper = Some(w.as_str());
             i += 1;
             continue;
         }
@@ -267,6 +284,7 @@ fn git_danger(args: &[String]) -> Option<&'static str> {
             },
         ),
         "reset" if has_arg(rest, "--hard") => Some("丢弃未提交的改动（git reset --hard）"),
+        "clean" if short_flag(rest, 'n') || has_arg(rest, "--dry-run") => None,
         "clean"
             if has_arg(rest, "--force")
                 || short_flag(rest, 'f')
@@ -356,6 +374,10 @@ mod tests {
             "git status; rm -rf dist",
             "git branch -D old",
             "git checkout -- src/main.rs",
+            "env -i rm -rf /",
+            "env -u HOME git push origin main",
+            "xargs -n 1 rm -rf",
+            "git clean -fd",
         ] {
             assert!(danger(c).is_some(), "应当标出：{c}");
         }
@@ -384,6 +406,9 @@ mod tests {
             "git stash push -m wip",
             "cargo test 2>&1 | tail",
             "git checkout main",
+            "git clean -nfd",
+            "git clean --dry-run -d",
+            "env -i ls",
         ] {
             assert_eq!(danger(c), None, "不该标出：{c}");
         }
