@@ -90,10 +90,12 @@ impl Inner {
             let conn = lock(&self.db);
             let mut st = conn.prepare("SELECT id, status FROM run")?;
             let rows = st
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+                })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows.into_iter()
-                .filter(|(_, s)| runs::ACTIVE.contains(&s.as_str()))
+                .filter(|(_, s)| s.as_deref().is_some_and(|s| runs::ACTIVE.contains(&s)))
                 .map(|(id, _)| id)
                 .collect()
         };
