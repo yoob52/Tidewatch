@@ -51,8 +51,9 @@ struct ApiStatus {
 
 /// 按设置开 / 关 / 重启本地接口。
 fn apply_api(state: &AppState) {
-    let st = settings::get(&db::read(state.engine.db())).unwrap_or_default();
+    // 先拿到接口槽再读设置：两次保存并发时，后拿到槽的一定读到最新设置
     let mut slot = state.api.lock().unwrap();
+    let st = settings::get(&db::read(state.engine.db())).unwrap_or_default();
     let unchanged = matches!(&*slot, Some(Ok((server, remote)))
         if st.api_enabled && server.port() == st.api_port && *remote == st.api_remote);
     if !unchanged {
