@@ -582,14 +582,13 @@ pub fn assign(conn: &Connection, ticket_id: &str, manual: Option<&str>) -> Resul
     Ok(())
 }
 
-/// 两个环节定义是不是同一个检查。人工 / 命令环节只改名不算；AI 环节的名字会进提示词，改了也算。
+/// 两个环节定义是不是同一个检查：只比检查真正用到的字段。
+/// 名字只进 AI 提示词，说明只给人工审批看。
 fn same_check(a: &Stage, b: &Stage) -> bool {
+    let keep = |on: bool, v: &String| if on { v.clone() } else { String::new() };
     let plain = |s: &Stage| Stage {
-        name: if s.kind() == "agent" {
-            s.name.clone()
-        } else {
-            String::new()
-        },
+        name: keep(s.kind() == "agent", &s.name),
+        hint: keep(s.kind() == "human", &s.hint),
         ..s.clone()
     };
     a.id == b.id && plain(a) == plain(b)
