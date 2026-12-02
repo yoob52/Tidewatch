@@ -77,10 +77,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
     const [projects, providers, settings] = await Promise.all([api.projectList(), api.providerList(), api.settingsGet()]);
     return { projects, providers, settings };
   }, [], onGlobalChange);
-  const lastStats = useRef(0);
+  // 已经由 run_finished 触发过重算的运行，下面的兜底检测不再重复算
+  const covered = useRef<Set<string>>(new Set());
   const onRunConcluded = useCallback((ev: EngineEvent) => {
     if (!RUN_CONCLUDED.has(ev.type)) return false;
-    lastStats.current = Date.now();
+    if (ev.type === 'run_finished') covered.current.add(ev.run_id);
     return true;
   }, []);
   const stats = useLoad(() => api.statsGet(), [], onRunConcluded);
@@ -91,17 +92,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const reload = useCallback(async () => {
     await Promise.all([reloadLive(), reloadConfig(), reloadStats()]);
   }, [reloadLive, reloadConfig, reloadStats]);
-  // 运行从进行中变成结束、且刚才没有因结束事件重算过时，再算一次
+  // 有运行从进行中变成结束、且没被 run_finished 覆盖到时，再算一次
   const activeRuns = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!live.data) return;
     const now = new Set(live.data.runs.filter((r) => runActive(r.status)).map((r) => r.id));
-    const ended = [...activeRuns.current].some((id) => !now.has(id));
+    const missed = [...activeRuns.current].some((id) => !now.has(id) && !covered.current.has(id));
     activeRuns.current = now;
-    if (ended && Date.now() - lastStats.current > 2000) {
-      lastStats.current = Date.now();
-      void reloadStats();
-    }
+    covered.current = new Set([...covered.current].filter((id) => now.has(id)));
+    if (missed) void reloadStats();
   }, [live.data, reloadStats]);
   const statsValue = useMemo(() => (stats.data ? { stats: stats.data, reloadStats } : null), [stats.data, reloadStats]);
 
