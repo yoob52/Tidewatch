@@ -2,7 +2,7 @@
 //! viewer 只读；member 能建单、评论、指派、开始 / 停止、验收 / 打回、回答问题；
 //! owner 还能合并、以 full_auto 开始、查看成员。
 use super::{ApiError, ApiResult};
-use crate::db::lock;
+use crate::db::{lock, read};
 use crate::engine::{Engine, RejectInput, StartOptions};
 use crate::store::members::{self, Member};
 use crate::store::tickets::{self, Ticket, TicketInput, TicketProject};
@@ -168,7 +168,7 @@ pub(super) fn handle(
         ("GET", ["me"]) => ok(json!({ "id": m.id, "name": m.name, "role": m.role })),
         ("GET", ["members"]) => {
             // 普通成员只看得到名字（指派要用）；令牌末位和最近访问时间只给 owner
-            let list = members::list(&lock(engine.db()))?;
+            let list = members::list(&read(engine.db()))?;
             ok(json!(list
                 .iter()
                 .filter(|x| !x.disabled || m.is_owner())
@@ -180,14 +180,14 @@ pub(super) fn handle(
                 .collect::<Vec<_>>()))
         }
         ("GET", ["projects"]) => {
-            let list = projects::list(&lock(engine.db()))?;
+            let list = projects::list(&read(engine.db()))?;
             ok(json!(list
                 .iter()
                 .map(|p| json!({ "id": p.id, "name": p.name, "kind": p.kind, "active_worktrees": p.active_worktrees }))
                 .collect::<Vec<_>>()))
         }
         ("GET", ["tickets"]) => {
-            let conn = lock(engine.db());
+            let conn = read(engine.db());
             let q = query_param(query, "q");
             let names = members::list(&conn)?;
             let open = questions::list_open(&conn)?;
@@ -206,7 +206,7 @@ pub(super) fn handle(
         }
         ("GET", ["tickets", id]) => {
             let mut v = super::mcp::ticket_json(engine, id)?;
-            let conn = lock(engine.db());
+            let conn = read(engine.db());
             let t = tickets::get(&conn, id)?;
             v["assignee_id"] = json!(t.assignee_id);
             v["assignee"] = json!(t
@@ -309,12 +309,12 @@ pub(super) fn handle(
             owner(m)?;
             ok(json!(engine.merge_task(id)?))
         }
-        ("GET", ["runs", id]) => ok(run_json(&runs::get(&lock(engine.db()), id)?)),
+        ("GET", ["runs", id]) => ok(run_json(&runs::get(&read(engine.db()), id)?)),
         ("GET", ["runs", id, "events"]) => {
             let after = query_param(query, "after")
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(0);
-            let conn = lock(engine.db());
+            let conn = read(engine.db());
             let run = runs::get(&conn, id)?;
             ok(json!(runs::events(&conn, &run.id, after)?))
         }
@@ -332,7 +332,7 @@ pub(super) fn handle(
             writer(m)?;
             ok(json!(engine.resume_scheduler()?))
         }
-        ("GET", ["questions"]) => ok(json!(questions::list_open(&lock(engine.db()))?)),
+        ("GET", ["questions"]) => ok(json!(questions::list_open(&read(engine.db()))?)),
         ("POST", ["questions", id, "answer"]) => {
             writer(m)?;
             let answer =

@@ -51,7 +51,7 @@ struct ApiStatus {
 
 /// 按设置开 / 关 / 重启本地接口。
 fn apply_api(state: &AppState) {
-    let st = settings::get(&lock(state.engine.db())).unwrap_or_default();
+    let st = settings::get(&db::read(state.engine.db())).unwrap_or_default();
     let mut slot = state.api.lock().unwrap();
     let unchanged = matches!(&*slot, Some(Ok((server, remote)))
         if st.api_enabled && server.port() == st.api_port && *remote == st.api_remote);
@@ -107,7 +107,7 @@ fn lan_addresses() -> Vec<String> {
         .collect()
 }
 
-// 不带 async 的命令在主线程上跑，会卡住界面：启动和打开设置页时要读的命令都用 `#[tauri::command(async)]` 放到线程池。
+// 不带 async 的命令在主线程上跑，会卡住界面：除了只动内存的几个，命令都用 `#[tauri::command(async)]` 放到线程池。
 type CmdResult<T> = Result<T, String>;
 type State<'a> = tauri::State<'a, AppState>;
 
@@ -143,7 +143,7 @@ struct SystemInfo {
 fn system_info(state: State) -> CmdResult<SystemInfo> {
     // 先跑 git 再拿数据库锁：主线程上的命令（如 ticket_get）不用等 git 退出
     let git_version = git::version();
-    let conn = lock(state.engine.db());
+    let conn = db::read(state.engine.db());
     Ok(SystemInfo {
         version: env!("CARGO_PKG_VERSION"),
         data_dir: state.data_dir.display().to_string(),
@@ -185,10 +185,10 @@ async fn detect_agents() -> CmdResult<Vec<Detection>> {
 
 #[tauri::command(async)]
 fn settings_get(state: State) -> CmdResult<settings::Settings> {
-    settings::get(&lock(state.engine.db())).map_err(err)
+    settings::get(&db::read(state.engine.db())).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn settings_save(state: State, settings: settings::Settings) -> CmdResult<settings::Settings> {
     let conn = lock(state.engine.db());
     // 换工作区目录时把附件带过去；带不过去就不换，否则已有的图会全部找不到
@@ -222,17 +222,17 @@ fn api_status(state: State) -> ApiStatus {
 
 #[tauri::command(async)]
 fn member_list(state: State) -> CmdResult<Vec<Member>> {
-    members::list(&lock(state.engine.db())).map_err(err)
+    members::list(&db::read(state.engine.db())).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn member_create(state: State, name: String, role: String) -> CmdResult<MemberWithToken> {
     members::create(&lock(state.engine.db()), &name, &role)
         .map(|(member, token)| MemberWithToken { member, token })
         .map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn member_update(
     state: State,
     id: String,
@@ -243,14 +243,14 @@ fn member_update(
     members::update(&lock(state.engine.db()), &id, &name, &role, disabled).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn member_reset_token(state: State, id: String) -> CmdResult<MemberWithToken> {
     members::reset_token(&lock(state.engine.db()), &id)
         .map(|(member, token)| MemberWithToken { member, token })
         .map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn member_delete(state: State, id: String) -> CmdResult<()> {
     members::delete(&lock(state.engine.db()), &id).map_err(err)
 }
@@ -259,11 +259,11 @@ fn member_delete(state: State, id: String) -> CmdResult<()> {
 
 #[tauri::command(async)]
 fn workflow_list(state: State) -> CmdResult<Vec<workflows::Workflow>> {
-    workflows::list(&lock(state.engine.db())).map_err(err)
+    workflows::list(&db::read(state.engine.db())).map_err(err)
 }
 
 /// `id` 为空是新建。
-#[tauri::command]
+#[tauri::command(async)]
 fn workflow_save(
     state: State,
     id: Option<String>,
@@ -277,12 +277,12 @@ fn workflow_save(
     .map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn workflow_delete(state: State, id: String) -> CmdResult<()> {
     workflows::delete(&lock(state.engine.db()), &id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn ticket_stage_pass(
     state: State,
     ticket_id: String,
@@ -299,11 +299,11 @@ fn ticket_stage_pass(
 
 #[tauri::command(async)]
 fn sync_source_list(state: State) -> CmdResult<Vec<sync::SyncSource>> {
-    sync::list(&lock(state.engine.db())).map_err(err)
+    sync::list(&db::read(state.engine.db())).map_err(err)
 }
 
 /// `id` 为空是新建。`secret`：`None` 不动，空串清除。
-#[tauri::command]
+#[tauri::command(async)]
 fn sync_source_save(
     state: State,
     id: Option<String>,
@@ -324,7 +324,7 @@ fn sync_source_save(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn sync_source_delete(state: State, id: String) -> CmdResult<()> {
     sync::delete(&lock(state.engine.db()), state.engine.secrets(), &id).map_err(err)
 }
@@ -332,7 +332,7 @@ fn sync_source_delete(state: State, id: String) -> CmdResult<()> {
 /// 联网，可能要几秒到几十秒：放到后台线程，不卡界面。
 #[tauri::command(async)]
 fn sync_run(state: State, id: String) -> CmdResult<sync::SyncReport> {
-    let ws = workspace(&state, &lock(state.engine.db()));
+    let ws = workspace(&state, &db::read(state.engine.db()));
     sync::run(state.engine.db(), state.engine.secrets(), &ws, &id).map_err(err)
 }
 
@@ -344,7 +344,7 @@ struct FeishuImported {
 
 #[tauri::command(async)]
 fn sync_feishu_import(state: State, source_id: String, url: String) -> CmdResult<FeishuImported> {
-    let ws = workspace(&state, &lock(state.engine.db()));
+    let ws = workspace(&state, &db::read(state.engine.db()));
     let (ticket, warnings) = sync::import_feishu(
         state.engine.db(),
         state.engine.secrets(),
@@ -357,7 +357,7 @@ fn sync_feishu_import(state: State, source_id: String, url: String) -> CmdResult
 }
 
 /// 把外部的新版本导入为新的 PRD 版本；正文已锁定的工单先发起变更。
-#[tauri::command]
+#[tauri::command(async)]
 fn sync_apply(state: State, ticket_id: String) -> CmdResult<tickets::Ticket> {
     let ticket = tickets::get(&lock(state.engine.db()), &ticket_id).map_err(err)?;
     if sync::needs_change_request(&ticket).map_err(err)? {
@@ -369,12 +369,12 @@ fn sync_apply(state: State, ticket_id: String) -> CmdResult<tickets::Ticket> {
     sync::apply_pending(&mut lock(state.engine.db()), &ticket.id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn sync_dismiss(state: State, ticket_id: String) -> CmdResult<()> {
     sync::dismiss_pending(&lock(state.engine.db()), &ticket_id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn ticket_assign(
     state: State,
     id: String,
@@ -388,9 +388,9 @@ fn ticket_assign(
 
 // ---- Agent 的提问 ----
 
-#[tauri::command]
+#[tauri::command(async)]
 fn question_list(state: State, ticket_id: Option<String>) -> CmdResult<Vec<Question>> {
-    let conn = lock(state.engine.db());
+    let conn = db::read(state.engine.db());
     match ticket_id {
         Some(id) => questions::list_for_ticket(&conn, &id),
         None => questions::list_open(&conn),
@@ -398,7 +398,7 @@ fn question_list(state: State, ticket_id: Option<String>) -> CmdResult<Vec<Quest
     .map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn question_answer(state: State, id: String, answer: String) -> CmdResult<Question> {
     state
         .engine
@@ -406,7 +406,7 @@ fn question_answer(state: State, id: String, answer: String) -> CmdResult<Questi
         .map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn question_dismiss(state: State, id: String) -> CmdResult<Question> {
     state.engine.dismiss_question(&id).map_err(err)
 }
@@ -415,7 +415,7 @@ fn question_dismiss(state: State, id: String) -> CmdResult<Question> {
 
 #[tauri::command(async)]
 fn project_list(state: State) -> CmdResult<Vec<projects::Project>> {
-    projects::list(&lock(state.engine.db())).map_err(err)
+    projects::list(&db::read(state.engine.db())).map_err(err)
 }
 
 #[tauri::command]
@@ -434,13 +434,13 @@ async fn project_save(
     .await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn project_delete(state: State, id: String) -> CmdResult<()> {
     projects::delete(&lock(state.engine.db()), &id).map_err(err)
 }
 
 /// 仓库根目录的 AGENTS.md / CLAUDE.md，供导入为上下文卡片。
-#[tauri::command]
+#[tauri::command(async)]
 fn project_agent_docs(path: String) -> Vec<(String, String)> {
     projects::read_agent_docs(&path)
 }
@@ -449,11 +449,11 @@ fn project_agent_docs(path: String) -> Vec<(String, String)> {
 
 #[tauri::command(async)]
 fn provider_list(state: State) -> CmdResult<Vec<providers::Provider>> {
-    providers::list(&lock(state.engine.db())).map_err(err)
+    providers::list(&db::read(state.engine.db())).map_err(err)
 }
 
 /// `secret`：不传 = 不动现有密钥；空串 = 清除；其它 = 存入凭据管理器。
-#[tauri::command]
+#[tauri::command(async)]
 fn provider_save(
     state: State,
     id: Option<String>,
@@ -476,7 +476,7 @@ fn provider_save(
 
 /// Claude Code / Codex 各自能不能直接用这个协议的 Provider；不能时给出 LiteLLM 桥接的配置示例。
 /// 只看表单里的协议、地址和模型，不读密钥。
-#[tauri::command]
+#[tauri::command(async)]
 fn provider_compat(
     name: String,
     protocol: String,
@@ -493,7 +493,7 @@ fn provider_compat(
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn provider_delete(state: State, id: String) -> CmdResult<()> {
     let conn = lock(state.engine.db());
     providers::delete(&conn, &id).map_err(err)?;
@@ -522,7 +522,7 @@ struct TicketSummary {
 
 #[tauri::command(async)]
 fn ticket_list(state: State, query: Option<String>) -> CmdResult<Vec<TicketSummary>> {
-    let conn = lock(state.engine.db());
+    let conn = db::read(state.engine.db());
     let all_tasks = tasks::list_all(&conn).map_err(err)?;
     let open_issues = reviews::open_counts(&conn).map_err(err)?;
     let mut waiting: std::collections::HashMap<String, String> = workflows::waiting(&conn)
@@ -580,9 +580,9 @@ struct TicketDetail {
     assignee: Option<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn ticket_get(state: State, id: String) -> CmdResult<TicketDetail> {
-    let conn = lock(state.engine.db());
+    let conn = db::read(state.engine.db());
     let ticket = tickets::get(&conn, &id).map_err(err)?;
     Ok(TicketDetail {
         versions: tickets::prd_versions(&conn, &ticket.id).map_err(err)?,
@@ -607,7 +607,7 @@ fn ticket_get(state: State, id: String) -> CmdResult<TicketDetail> {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn ticket_create(state: State, input: tickets::TicketInput) -> CmdResult<tickets::Ticket> {
     let mut conn = lock(state.engine.db());
     let t = tickets::create(&mut conn, input).map_err(err)?;
@@ -626,7 +626,7 @@ fn workspace(state: &State, conn: &tidewatch_core::rusqlite::Connection) -> Path
 // ---- 图片附件 ----
 
 /// 存一张图（粘贴 / 上传）。`ticket_id` 为空表示工单还没建，建单时认领。
-#[tauri::command]
+#[tauri::command(async)]
 fn attachment_add(
     state: State,
     ticket_id: Option<String>,
@@ -651,20 +651,20 @@ fn attachment_add(
     .map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn attachment_list(state: State, ticket_id: String) -> CmdResult<Vec<attachments::Attachment>> {
-    attachments::list_for_ticket(&lock(state.engine.db()), &ticket_id).map_err(err)
+    attachments::list_for_ticket(&db::read(state.engine.db()), &ticket_id).map_err(err)
 }
 
 /// 图片内容（data URL），界面渲染用。
-#[tauri::command]
+#[tauri::command(async)]
 fn attachment_data(state: State, id: String) -> CmdResult<String> {
-    let conn = lock(state.engine.db());
+    let conn = db::read(state.engine.db());
     let a = attachments::get(&conn, &id).map_err(err)?;
     attachments::data_url(&workspace(&state, &conn), &a).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn attachment_describe(
     state: State,
     id: String,
@@ -674,7 +674,7 @@ fn attachment_describe(
 }
 
 /// 导入用户在文件对话框里选中的 md / txt / docx / pdf：返回 Markdown，图片存成附件。
-#[tauri::command]
+#[tauri::command(async)]
 fn import_document(state: State, path: String) -> CmdResult<tidewatch_core::import::Imported> {
     let p = std::path::Path::new(&path);
     let meta = std::fs::metadata(p).map_err(err)?;
@@ -692,7 +692,7 @@ fn import_document(state: State, path: String) -> CmdResult<tidewatch_core::impo
         .map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn ticket_update(
     state: State,
     id: String,
@@ -701,7 +701,7 @@ fn ticket_update(
     tickets::update(&mut lock(state.engine.db()), &id, input).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn ticket_set_agent(
     state: State,
     id: String,
@@ -711,7 +711,7 @@ fn ticket_set_agent(
     tickets::set_agent_defaults(&lock(state.engine.db()), &id, agent, provider_id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn ticket_bind_projects(
     state: State,
     id: String,
@@ -720,7 +720,7 @@ fn ticket_bind_projects(
     tickets::bind_projects(&mut lock(state.engine.db()), &id, &projects).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn ticket_save_prd(
     state: State,
     id: String,
@@ -745,7 +745,7 @@ fn ticket_save_prd(
 
 /// 手动流转。提交预审和定稿各有自己的命令（要起 AI 运行、做校验），这里转过去，
 /// 免得从看板拖动时绕开它们。
-#[tauri::command]
+#[tauri::command(async)]
 fn ticket_transition(state: State, id: String, to: String) -> CmdResult<tickets::Ticket> {
     match to.as_str() {
         "ai_review" => {
@@ -793,7 +793,7 @@ fn ticket_transition(state: State, id: String, to: String) -> CmdResult<tickets:
 // ---- 预审与定稿 ----
 
 /// 提交 AI 预审。
-#[tauri::command]
+#[tauri::command(async)]
 fn review_start(
     state: State,
     id: String,
@@ -805,13 +805,13 @@ fn review_start(
         .map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn ticket_run_config(state: State, id: String, purpose: String) -> CmdResult<TicketRunConfig> {
     state.engine.ticket_run_config(&id, &purpose).map_err(err)
 }
 
 /// 不跑 AI，直接进入人工审核（没有可用的 Agent，或者这份需求不需要预审）。
-#[tauri::command]
+#[tauri::command(async)]
 fn review_skip(state: State, id: String) -> CmdResult<tickets::Ticket> {
     let mut conn = lock(state.engine.db());
     let t = tickets::get(&conn, &id).map_err(err)?;
@@ -822,7 +822,7 @@ fn review_skip(state: State, id: String) -> CmdResult<tickets::Ticket> {
 }
 
 /// 采纳 / 忽略这个问题后正文会变成什么样（确认前预览，可以再改）。
-#[tauri::command]
+#[tauri::command(async)]
 fn issue_preview(
     state: State,
     id: String,
@@ -838,7 +838,7 @@ fn issue_preview(
     reviews::proposed_prd(&prd, &issue, &action, note.as_deref().unwrap_or("")).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn issue_resolve(
     state: State,
     id: String,
@@ -857,18 +857,18 @@ fn issue_resolve(
 }
 
 /// 把待确认的问题整理成一段可以发给需求方的文字。
-#[tauri::command]
+#[tauri::command(async)]
 fn questions_export(state: State, id: String) -> CmdResult<String> {
     reviews::export_questions(&lock(state.engine.db()), &id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn criteria_set(state: State, id: String, criteria: Vec<String>) -> CmdResult<tickets::Ticket> {
     tickets::set_criteria(&lock(state.engine.db()), &id, criteria).map_err(err)
 }
 
 /// 定稿；`split` 为真时让 AI 给出拆分建议（变更后再次定稿且已有子任务时，改为影响分析）。
-#[tauri::command]
+#[tauri::command(async)]
 fn ticket_finalize(
     state: State,
     id: String,
@@ -881,7 +881,7 @@ fn ticket_finalize(
         .map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn proposal_regenerate(
     state: State,
     id: String,
@@ -893,12 +893,12 @@ fn proposal_regenerate(
         .map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn proposal_discard(state: State, id: String) -> CmdResult<()> {
     state.engine.discard_proposal(&id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn split_apply(
     state: State,
     id: String,
@@ -907,7 +907,7 @@ fn split_apply(
     state.engine.apply_split(&id, tasks).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn impact_apply(
     state: State,
     id: String,
@@ -921,7 +921,7 @@ fn impact_apply(
 }
 
 /// 开始开发：能开始的子任务全部入队。
-#[tauri::command]
+#[tauri::command(async)]
 fn development_start(
     state: State,
     id: String,
@@ -933,7 +933,7 @@ fn development_start(
         .map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn development_plan(state: State, id: String) -> CmdResult<Vec<DevelopmentTaskPlan>> {
     state.engine.development_plan(&id).map_err(err)
 }
@@ -953,7 +953,7 @@ async fn change_request(
 
 #[tauri::command(async)]
 fn prompt_templates(state: State) -> CmdResult<Vec<prompt::TemplateInfo>> {
-    let ov = prompt::load_overrides(&lock(state.engine.db())).map_err(err)?;
+    let ov = prompt::load_overrides(&db::read(state.engine.db())).map_err(err)?;
     Ok(prompt::template_infos(&ov))
 }
 
@@ -964,7 +964,7 @@ struct PromptPreview {
     unknown_variables: Vec<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn prompt_preview(name: String, content: String) -> CmdResult<PromptPreview> {
     Ok(PromptPreview {
         text: prompt::preview(&name, &content).map_err(err)?,
@@ -973,7 +973,7 @@ fn prompt_preview(name: String, content: String) -> CmdResult<PromptPreview> {
 }
 
 /// 保存自定义模板；`content` 为空恢复默认。
-#[tauri::command]
+#[tauri::command(async)]
 fn prompt_save(
     state: State,
     name: String,
@@ -988,9 +988,9 @@ fn prompt_save(
 
 /// 智能创建：从粘贴 / 导入的 Markdown 预填标题、类型、建议的项目、优先级、标签和 Bug 三要素。
 /// 只用本机规则，不联网。
-#[tauri::command]
+#[tauri::command(async)]
 fn ticket_draft(state: State, markdown: String) -> CmdResult<tickets::Draft> {
-    let all = projects::list(&lock(state.engine.db())).map_err(err)?;
+    let all = projects::list(&db::read(state.engine.db())).map_err(err)?;
     Ok(tickets::smart_draft(&markdown, &all))
 }
 
@@ -1009,7 +1009,7 @@ fn ticket_analyze_cancel(state: State) {
 }
 
 /// 读取用户在文件对话框里选中的 Markdown / 文本文件。
-#[tauri::command]
+#[tauri::command(async)]
 fn read_text_file(path: String) -> CmdResult<String> {
     let p = std::path::Path::new(&path);
     let ext = p
@@ -1030,39 +1030,39 @@ fn read_text_file(path: String) -> CmdResult<String> {
 
 // ---- 子任务 ----
 
-#[tauri::command]
+#[tauri::command(async)]
 fn task_create(state: State, input: tasks::TaskInput) -> CmdResult<tasks::Task> {
     tasks::create(&mut lock(state.engine.db()), input).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn task_update(state: State, id: String, input: tasks::TaskInput) -> CmdResult<tasks::Task> {
     tasks::update(&lock(state.engine.db()), &id, input).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn task_plan(state: State, id: String, options: StartOptions) -> CmdResult<RunPlan> {
     state.engine.plan(&id, &options).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn task_start(state: State, id: String, options: StartOptions) -> CmdResult<runs::Run> {
     state.engine.start_task(&id, options).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn task_accept(state: State, id: String) -> CmdResult<tasks::Task> {
     state.engine.accept_task(&id).map_err(err)
 }
 
 /// 打回，可以带 Diff 上的行内评论；`input.rerun` 时立刻入队返工。
-#[tauri::command]
+#[tauri::command(async)]
 fn task_reject(state: State, id: String, input: RejectInput) -> CmdResult<tasks::Task> {
     state.engine.reject_task_with(&id, input).map_err(err)
 }
 
 /// AI 交叉审查：开一个新会话只读审查这个子任务的 Diff。
-#[tauri::command]
+#[tauri::command(async)]
 fn code_review_start(
     state: State,
     task_id: String,
@@ -1118,7 +1118,7 @@ async fn update_install(
 }
 
 /// 用系统浏览器打开发布页一类的地址。只接受 https，免得页面内容借它打开本地文件或别的协议。
-#[tauri::command]
+#[tauri::command(async)]
 fn open_url(app: tauri::AppHandle, url: String) -> CmdResult<()> {
     use tauri_plugin_opener::OpenerExt;
     if !url.starts_with("https://") {
@@ -1162,7 +1162,7 @@ async fn task_push(state: State<'_>, id: String) -> CmdResult<tasks::Task> {
 }
 
 /// 开 PR 对话框里预填的标题和正文。
-#[tauri::command]
+#[tauri::command(async)]
 fn task_pr_draft(state: State, id: String) -> CmdResult<PrInput> {
     state.engine.pr_draft(&id).map_err(err)
 }
@@ -1234,7 +1234,7 @@ fn run_row(conn: &db::Connection, run: runs::Run) -> RunRow {
 
 #[tauri::command(async)]
 fn run_list(state: State, limit: Option<u32>) -> CmdResult<Vec<RunRow>> {
-    let conn = lock(state.engine.db());
+    let conn = db::read(state.engine.db());
     Ok(runs::list_recent(&conn, limit.unwrap_or(200))
         .map_err(err)?
         .into_iter()
@@ -1254,9 +1254,9 @@ struct RunDetail {
 }
 
 /// `after`：只取序号大于它的事件（增量刷新）。
-#[tauri::command]
+#[tauri::command(async)]
 fn run_get(state: State, id: String, after: Option<i64>) -> CmdResult<RunDetail> {
-    let conn = lock(state.engine.db());
+    let conn = db::read(state.engine.db());
     Ok(RunDetail {
         run: run_row(&conn, runs::get(&conn, &id).map_err(err)?),
         events: runs::events(&conn, &id, after.unwrap_or(0)).map_err(err)?,
@@ -1264,13 +1264,13 @@ fn run_get(state: State, id: String, after: Option<i64>) -> CmdResult<RunDetail>
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn run_stop(state: State, id: String) -> CmdResult<()> {
     state.engine.stop_run(&id).map_err(err)
 }
 
 /// 运行中或刚结束的 Run 追加一条指令：引导 / 打断重开 / 排队。
-#[tauri::command]
+#[tauri::command(async)]
 fn run_followup(
     state: State,
     id: String,
@@ -1286,22 +1286,22 @@ fn run_can_steer(state: State, id: String) -> bool {
 }
 
 /// 并发舞台的"暂停流"：排队的运行不再开始，已在跑的照常跑完。
-#[tauri::command]
+#[tauri::command(async)]
 fn scheduler_pause(state: State) -> CmdResult<SchedulerStatus> {
     state.engine.pause_scheduler().map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn scheduler_resume(state: State) -> CmdResult<SchedulerStatus> {
     state.engine.resume_scheduler().map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn scheduler_status(state: State) -> CmdResult<SchedulerStatus> {
     state.engine.scheduler_status().map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn skills_installed() -> CmdResult<Vec<skills::InstalledSkill>> {
     skills::list_installed().map_err(err)
 }
@@ -1334,12 +1334,12 @@ async fn skills_install(
     .map_err(err)?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn skills_remove(target: SkillTarget, name: String) -> CmdResult<()> {
     skills::remove(target, &name).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn skills_create(
     targets: Vec<SkillTarget>,
     name: String,
@@ -1350,7 +1350,7 @@ fn skills_create(
 }
 
 /// 读取检查命令的输出日志；只允许读数据目录下 `logs/` 里的文件。
-#[tauri::command]
+#[tauri::command(async)]
 fn read_log(state: State, path: String) -> CmdResult<String> {
     let logs = tidewatch_core::util::canonical(&state.data_dir.join("logs")).map_err(err)?;
     let p = tidewatch_core::util::canonical(std::path::Path::new(&path)).map_err(err)?;
@@ -1364,7 +1364,7 @@ fn read_log(state: State, path: String) -> CmdResult<String> {
 
 #[tauri::command(async)]
 fn stats_get(state: State) -> CmdResult<stats::Stats> {
-    stats::compute(&lock(state.engine.db())).map_err(err)
+    stats::compute(&db::read(state.engine.db())).map_err(err)
 }
 
 static NOTIFY_EN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
