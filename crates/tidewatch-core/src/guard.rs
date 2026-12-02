@@ -305,15 +305,9 @@ fn git_danger(args: &[String]) -> Option<&'static str> {
             },
         ),
         "reset" if has_arg(rest, "--hard") => Some("丢弃未提交的改动（git reset --hard）"),
+        // clean.requireForce=false 时不带 -f 也会删，所以除了预览都算
         "clean" if clean_flag(rest, 'n') || has_arg(rest, "--dry-run") => None,
-        "clean"
-            if has_arg(rest, "--force")
-                || clean_flag(rest, 'f')
-                || clean_flag(rest, 'd')
-                || clean_flag(rest, 'x') =>
-        {
-            Some("删除未跟踪的文件（git clean）")
-        }
+        "clean" => Some("删除未跟踪的文件（git clean）"),
         "checkout"
             if has_arg(rest, ".")
                 || rest
@@ -401,6 +395,7 @@ mod tests {
             "git clean -fd",
             "git clean -fd -enode_modules",
             "git clean -fenode_modules",
+            "git clean -e'*.txt'",
         ] {
             assert!(danger(c).is_some(), "应当标出：{c}");
         }
