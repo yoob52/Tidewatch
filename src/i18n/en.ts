@@ -1481,4 +1481,7 @@ export const EN: Record<string, string> = {
   '跳过 {0}：{1}': 'Skipped {0}: {1}',
   '清理中…': 'Cleaning up…',
   '清理…': 'Clean up…',
+  '在工单页里打开同一阶段': 'Open the same stage on the ticket page',
+  '在工作台里专注处理这一阶段': 'Focus on this stage in the workbench',
+  '工作台视图': 'Workbench view',
 };

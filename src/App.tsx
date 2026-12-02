@@ -8,6 +8,7 @@ import { lang, tr } from './lib/i18n';
 import { DataProvider, useData } from './lib/data';
 import { UpdateButton } from './lib/UpdateButton';
 import { ErrorBoundary } from './lib/ErrorBoundary';
+import { isStagePage, parseRoute, type Route } from './lib/route';
 import { STAGE_NAME, UiProvider, fmtCost, fmtDur, go, localDay, runActive, runSeconds, runTitle, switchLang, useNow, useUi } from './lib/ui';
 import { OverviewPage } from './pages/Overview';
 import { ReviewStagePage, DagStagePage, AcceptStagePage } from './pages/StageViews';
@@ -24,17 +25,8 @@ import { SettingsPage } from './pages/Settings';
 
 type Theme = 'light' | 'dark';
 
-interface Route {
-  page: string;
-  a?: string;
-  b?: string;
-}
 
-function parseHash(): Route {
-  const [path] = (window.location.hash.slice(2) || 'overview').split('?');
-  const [page, a, b] = path.split('/').map(decodeURIComponent);
-  return { page: page || 'overview', a, b };
-}
+const parseHash = (): Route => parseRoute(window.location.hash);
 
 const TITLES: Record<string, string> = {
   overview: tr('决策总览'),
@@ -216,7 +208,8 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onSettings]);
   useEffect(() => {
-    if (route.page === 'ticket' && route.a) {
+    // #/ticket/KEY/… 和 #/review/KEY 这类带工单号的阶段链接都会切换当前工单
+    if ((route.page === 'ticket' || isStagePage(route.page)) && route.a) {
       setActiveTicketKey(route.a);
     }
   }, [route.page, route.a, setActiveTicketKey]);

@@ -606,3 +606,6 @@ pre.hl .tk-str{color:var(--moss)}
 pre.hl .tk-com{color:var(--ink-3);font-style:italic}
 pre.hl .tk-num{color:var(--amber-ink, var(--amber))}
 pre.hl .tk-fn{color:var(--cinnabar)}
+.stage-tools{display:flex;justify-content:flex-end;margin-bottom:10px}
+.tabs a.tabs-aside{margin-left:auto;color:var(--ink-3)}
+.tabs a.tabs-aside:hover{color:var(--tide-ink)}
