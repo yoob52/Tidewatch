@@ -66,7 +66,7 @@ pub struct Stats {
 }
 
 pub fn compute(conn: &Connection) -> Result<Stats> {
-    compute_at(conn, chrono::Local::now().date_naive())
+    compute_at(conn, chrono::Utc::now().date_naive())
 }
 
 /// `today`：以哪一天为"本周"（测试里固定日期）。
