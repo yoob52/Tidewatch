@@ -10,9 +10,9 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { parseTs } from './format';
 import { Icon } from './Icon';
 import type { IconName } from './icons';
-import { parseImages, PrdImage, type ImageActions } from './images';
 import { onEngine, type EngineEvent, type Priority, type RunStatus, type TaskStatus, type TicketStatus, type TicketType } from './api';
 
 export const STAGES: { id: TicketStatus; name: string; num: string; hint: string; mine?: boolean }[] = [
@@ -258,33 +258,13 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
   );
 }
 
-// ---- 格式化 ----
+// ---- 格式化（纯函数在 format.ts） ----
 
-export function fmtDur(seconds: number): string {
-  const s = Math.max(0, Math.round(seconds));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const x = s % 60;
-  const mm = String(m).padStart(2, '0');
-  const ss = String(x).padStart(2, '0');
-  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
-}
+export { fmtDur, fmtTok, fmtCost, parseTs, runSeconds, localDay } from './format';
 
-export function fmtTok(n: number): string {
-  return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);
-}
 
-export function fmtCost(v: number | null | undefined): string {
-  return v == null ? '—' : `$ ${v.toFixed(v > 0 && v < 0.01 ? 4 : 2)}`;
-}
 
-/** 库里的时间是 UTC（`YYYY-MM-DD HH:MM:SS` 或 ISO）。 */
-export function parseTs(ts: string | null | undefined): number | null {
-  if (!ts) return null;
-  const iso = ts.includes('T') ? ts : `${ts.replace(' ', 'T')}Z`;
-  const n = Date.parse(iso);
-  return Number.isNaN(n) ? null : n;
-}
+
 
 export function fmtAgo(ts: string | null | undefined, now = Date.now()): string {
   const t = parseTs(ts);
@@ -298,151 +278,10 @@ export function fmtAgo(ts: string | null | undefined, now = Date.now()): string 
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-export function runSeconds(r: { started_at: string | null; finished_at: string | null }, now = Date.now()): number {
-  const a = parseTs(r.started_at);
-  if (a == null) return 0;
-  return ((parseTs(r.finished_at) ?? now) - a) / 1000;
-}
 
-// ---- 极简 Markdown：标题、列表、段落、行内 code / 加粗 ----
+// ---- Markdown 渲染在 markdown.tsx ----
 
-function inline(s: string, key: number): ReactNode {
-  const parts = s.split(/(`[^`]+`|\*\*[^*]+\*\*)/g).filter(Boolean);
-  return (
-    <span key={key}>
-      {parts.map((p, i) =>
-        p.startsWith('`') && p.endsWith('`') && p.length > 2 ? (
-          <code key={i}>{p.slice(1, -1)}</code>
-        ) : p.startsWith('**') && p.endsWith('**') && p.length > 4 ? (
-          <strong key={i}>{p.slice(2, -2)}</strong>
-        ) : (
-          p
-        ),
-      )}
-    </span>
-  );
-}
-
-export function Inline({ text }: { text: string }) {
-  return <>{inline(text, 0)}</>;
-}
-
-const IMAGE_RE = /!\[[^\]\n]*\]\(attachment:[^)]*\)/g;
-
-/** 一段里夹着图片引用（导入的 docx 表格里常见）：文字照常排，图片就地显示。 */
-function rich(text: string, images?: ImageActions): ReactNode {
-  const imgs = parseImages(text);
-  if (!imgs.length) return inline(text, 0);
-  const out: ReactNode[] = [];
-  let at = 0;
-  imgs.forEach((img, k) => {
-    const before = text.slice(at, img.start);
-    if (before.trim()) out.push(inline(before, k * 2));
-    out.push(<PrdImage key={k * 2 + 1} img={img} actions={images} />);
-    at = img.end;
-  });
-  if (text.slice(at).trim()) out.push(inline(text.slice(at), imgs.length * 2));
-  return out;
-}
-
-/** `prev`：上一版正文，用来标出本版新增的行。 */
-const cells = (l: string) =>
-  l
-    .trim()
-    .replace(/^\||\|$/g, '')
-    .split(/(?<!\\)\|/)
-    .map((c) => c.trim().replace(/\\\|/g, '|'));
-
-/** `images`：传了就在每张图上显示改效力 / 替换 / 移除的按钮。 */
-export function Md({ src, prev, images }: { src: string; prev?: string | null; images?: ImageActions }) {
-  const blocks = useMemo(() => {
-    const old = prev == null ? null : new Set(prev.split('\n'));
-    const out: ReactNode[] = [];
-    let list: ReactNode[] = [];
-    let table: string[] = [];
-    let code: string[] | null = null;
-    const flush = () => {
-      if (list.length) {
-        out.push(<ul key={`u${out.length}`}>{list}</ul>);
-        list = [];
-      }
-      if (table.length) {
-        const rows = table.filter((r) => !/^\s*\|?[\s:|-]+\|?\s*$/.test(r)).map(cells);
-        out.push(
-          <table key={`t${out.length}`} className="mdtable">
-            <thead>
-              <tr>{rows[0]?.map((c, i) => <th key={i}>{rich(c, images)}</th>)}</tr>
-            </thead>
-            <tbody>
-              {rows.slice(1).map((r, i) => (
-                <tr key={i}>
-                  {r.map((c, j) => (
-                    <td key={j}>{c.split('<br>').map((x, k) => <div key={k}>{rich(x, images)}</div>)}</td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>,
-        );
-        table = [];
-      }
-    };
-    src.split('\n').forEach((l, i) => {
-      if (l.trimStart().startsWith('```')) {
-        if (code) {
-          out.push(
-            <pre key={i} className="plain boxed">
-              {code.join('\n')}
-            </pre>,
-          );
-          code = null;
-        } else {
-          flush();
-          code = [];
-        }
-        return;
-      }
-      if (code) {
-        code.push(l);
-        return;
-      }
-      const cls = old && l.trim() && !old.has(l) ? 'ins' : undefined;
-      if (l.trimStart().startsWith('|')) {
-        if (list.length) flush();
-        table.push(l);
-        return;
-      }
-      if (table.length) flush();
-      const imgs = parseImages(l);
-      if (imgs.length) {
-        // 图片各占一块；同一行里的文字留在前面照常显示
-        flush();
-        const rest = l.replace(IMAGE_RE, ' ').trim();
-        if (rest) out.push(<p key={i} className={cls}>{inline(rest, 0)}</p>);
-        imgs.forEach((img, k) => out.push(<PrdImage key={`${i}-${k}`} img={img} actions={images} added={!!cls} />));
-        return;
-      }
-      const item = /^\s*(?:[-*]|\d+[.)])\s+(.*)$/.exec(l);
-      if (item) {
-        list.push(
-          <li key={i} className={cls}>
-            {inline(item[1], 0)}
-          </li>,
-        );
-        return;
-      }
-      flush();
-      if (l.startsWith('### ')) out.push(<h4 key={i} className={cls}>{inline(l.slice(4), 0)}</h4>);
-      else if (l.startsWith('## ')) out.push(<h3 key={i} className={cls}>{inline(l.slice(3), 0)}</h3>);
-      else if (l.startsWith('# ')) out.push(<h2 key={i} className={cls}>{inline(l.slice(2), 0)}</h2>);
-      else if (l.trim()) out.push(<p key={i} className={cls}>{inline(l, 0)}</p>);
-    });
-    if (code) out.push(<pre key="tail" className="plain boxed">{(code as string[]).join('\n')}</pre>);
-    flush();
-    return out;
-  }, [src, prev, images]);
-  return <>{blocks}</>;
-}
+export { Inline, Md } from './markdown';
 
 // ---- 提示、确认框、输入框 ----
 
@@ -686,8 +525,3 @@ export function go(hash: string) {
   window.location.hash = hash;
 }
 
-/** 本地日期 YYYY-MM-DD；和统计里按本地时间分天的口径一致（toISOString 是 UTC 日期，东八区凌晨会错一天）。 */
-export function localDay(d: Date = new Date()): string {
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}

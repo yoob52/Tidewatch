@@ -60,6 +60,8 @@ export interface Settings {
   api_port: number;
   /** 监听所有网卡，局域网里的其他人可以带令牌访问。 */
   api_remote: boolean;
+  /** 原始运行日志保留几天；0 不按天数删。 */
+  log_retention_days: number;
 }
 
 export interface Member {
@@ -839,6 +841,22 @@ export interface ProviderCompat {
   bridge_guide: string | null;
 }
 
+export interface CleanupOptions {
+  logs?: boolean;
+  worktrees?: boolean;
+  retention_days?: number | null;
+  dry_run?: boolean;
+}
+
+export interface CleanupReport {
+  dry_run: boolean;
+  retention_days: number;
+  logs_removed: number;
+  log_bytes_freed: number;
+  worktrees_removed: string[];
+  worktrees_skipped: { path: string; reason: string }[];
+}
+
 export interface BackupFile {
   name: string;
   path: string;
@@ -979,6 +997,8 @@ export const api = {
   /** 用系统浏览器打开一个 https 地址。 */
   openUrl: (url: string) => invoke<void>('open_url', { url }),
   backupList: () => invoke<BackupFile[]>('backup_list'),
+  /** 一键清理旧日志和已合并 / 孤儿 worktree；dry_run 只统计。 */
+  maintenanceCleanup: (options?: CleanupOptions) => invoke<CleanupReport>('maintenance_cleanup', { options: options ?? null }),
   backupNow: () => invoke<BackupFile[]>('backup_now'),
   /** 导出到 dest 下新建的一个目录。 */
   exportTickets: (dest: string) => invoke<Exported>('export_tickets', { dest }),

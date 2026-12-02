@@ -58,6 +58,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - run: npm test
 
   windows-app:
     name: Windows 安装包

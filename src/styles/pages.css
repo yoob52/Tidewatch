@@ -136,7 +136,6 @@ code{font:500 .9em var(--font-mono);background:var(--wash);padding:1px 4px;borde
 .prose li{margin:2px 0}
 .prose .ins{background:var(--add-bg);border-left:3px solid var(--moss);padding:6px 10px;border-radius:0 var(--r) var(--r) 0}
 .prose li.ins{list-style-position:outside;margin:3px 0}
-.prose.diffing>*:not(.ins):not(ul),.prose.diffing li:not(.ins){opacity:.4}
 .vers{list-style:none;display:grid;gap:6px}
 .vers li{display:grid;grid-template-columns:34px 1fr;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
 .vers li.on{border-color:var(--tide);background:var(--tide-wash)}
@@ -586,3 +585,27 @@ pre.plain.boxed{border:1px solid var(--line);border-radius:var(--r);background:v
 .wf-side.rejected{color:var(--cinnabar)}
 .wf-side.current{font-weight:600}
 .wf-mark{width:12px;text-align:center}
+.cap-matrix td p{color:var(--ink-3);font-size:11.5px;margin-top:2px}
+.cap-matrix tbody tr:hover{background:none;cursor:default}
+.cap-matrix .dim{opacity:.55}
+.prose a{color:var(--tide);text-decoration:underline;text-underline-offset:2px}
+.prose blockquote{margin:8px 0;padding:4px 14px;border-left:3px solid var(--line-2, var(--line));color:var(--ink-2)}
+.prose blockquote.ins{background:var(--add-bg);border-left-color:var(--moss)}
+.prose ol{padding-left:22px}
+.prose li.task{list-style:none;margin-left:-18px}
+.prose li.task input{margin:0 6px 0 0;vertical-align:-1px;pointer-events:none}
+.prose hr{border:0;border-top:1px solid var(--line);margin:16px 0}
+.prose .del{background:var(--del-bg);border-left:3px solid var(--cinnabar);padding:6px 10px;border-radius:0 var(--r) var(--r) 0;color:var(--ink-3);text-decoration:line-through}
+.prose li.del{list-style-position:outside;margin:3px 0}
+.prose tr.ins td,.prose tr.ins th{background:var(--add-bg)}
+.prose tr.del td,.prose tr.del th{background:var(--del-bg);color:var(--ink-3);text-decoration:line-through}
+.prose.diffing>*:not(.ins):not(.del):not(ul):not(ol):not(table),.prose.diffing li:not(.ins):not(.del),.prose.diffing tr:not(.ins):not(.del){opacity:.4}
+pre.plain.hl{font-family:var(--font-mono);font-size:12px;white-space:pre;overflow-x:auto}
+pre.hl .tk-kw{color:var(--tide);font-weight:600}
+pre.hl .tk-str{color:var(--moss)}
+pre.hl .tk-com{color:var(--ink-3);font-style:italic}
+pre.hl .tk-num{color:var(--amber-ink, var(--amber))}
+pre.hl .tk-fn{color:var(--cinnabar)}
+.stage-tools{display:flex;justify-content:flex-end;margin-bottom:10px}
+.tabs a.tabs-aside{margin-left:auto;color:var(--ink-3)}
+.tabs a.tabs-aside:hover{color:var(--tide-ink)}

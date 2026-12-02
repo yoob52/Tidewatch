@@ -3019,8 +3019,19 @@ fn stage_verdict_reads_the_last_verdict_line() {
 }
 
 fn age(path: &Path, days: u64) {
-    std::fs::File::open(path)
-        .unwrap()
+    // Windows 改时间要写属性权限，目录还得带 FILE_FLAG_BACKUP_SEMANTICS 才能打开
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_WRITE_ATTRIBUTES + FILE_FLAG_BACKUP_SEMANTICS
+        std::fs::OpenOptions::new()
+            .access_mode(0x100)
+            .custom_flags(0x0200_0000)
+            .open(path)
+    };
+    #[cfg(not(windows))]
+    let file = std::fs::File::open(path);
+    file.unwrap()
         .set_modified(SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60))
         .unwrap();
 }

@@ -48,8 +48,9 @@ import {
   useLoad,
   useUi,
 } from '../lib/ui';
-import { FinalizeDialog, ReviewTab } from './TicketReview';
-import { AcceptTab, TasksTab } from './TicketTasks';
+import { FinalizeDialog } from './TicketReview';
+import { StageBody } from './StageBody';
+import { asStage, defaultTicketTab, normalizeTab, workbenchStageHash } from '../lib/route';
 
 export interface TabProps {
   d: TicketDetail;
@@ -104,8 +105,8 @@ export function TicketPage({ ticketKey, tab }: { ticketKey: string; tab?: string
   const toAccept = live.filter((k) => k.status === 'review').length;
   const openIssues = d.issues.filter((i) => i.resolution === 'open' || i.resolution === 'pending_confirm');
   const blockers = openIssues.filter((i) => i.severity === 'blocker').length;
-  const reviewing = t.status === 'human_review' || t.status === 'ai_review';
-  const current = tab || (reviewing ? 'review' : t.status === 'acceptance' ? 'accept' : 'overview');
+  const current = normalizeTab(tab) || defaultTicketTab(t.status);
+  const stage = asStage(current);
   const tabs: [string, string, string | number, boolean?][] = [
     ['overview', tr('概览'), ''],
     ['prd', 'PRD', d.versions.length ? `v${d.versions[d.versions.length - 1].version}` : ''],
@@ -237,16 +238,18 @@ export function TicketPage({ ticketKey, tab }: { ticketKey: string; tab?: string
             {badge !== '' && <em className={hot ? 'hot' : ''}>{badge}</em>}
           </a>
         ))}
+        {stage && (
+          <a className="tabs-aside" href={workbenchStageHash(stage, t.key)} title={tr('在工作台里专注处理这一阶段')}>
+            <Icon name="board" size={12} />
+            {tr('工作台视图')}
+          </a>
+        )}
       </nav>
       <div className="tbody" id="tbody">
         {current === 'prd' ? (
           <PrdTab d={d} reload={reload} />
-        ) : current === 'review' ? (
-          <ReviewTab d={d} reload={reload} onBind={canBind ? () => setBinding(true) : undefined} />
-        ) : current === 'tasks' ? (
-          <TasksTab d={d} reload={reload} />
-        ) : current === 'accept' ? (
-          <AcceptTab d={d} reload={reload} />
+        ) : stage ? (
+          <StageBody stage={stage} d={d} reload={reload} onBind={canBind ? () => setBinding(true) : undefined} />
         ) : current === 'runs' ? (
           <RunsTab d={d} />
         ) : (

@@ -1,3 +1,4 @@
+import { globalStageHash } from './route';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, onEngine, type TicketDetail, type TicketSummary } from './api';
 import { useData } from './data';
@@ -27,23 +28,7 @@ function pickDefaultTicket(tickets: TicketSummary[]): TicketSummary | null {
   return sorted[0] ?? null;
 }
 
-export function ticketStageHash(t: TicketSummary): string {
-  switch (t.status) {
-    case 'draft':
-    case 'ai_review':
-    case 'human_review':
-      return '#/review';
-    case 'finalized':
-      return '#/dag';
-    case 'developing':
-      return '#/runs';
-    case 'acceptance':
-    case 'done':
-      return '#/accept';
-    default:
-      return `#/ticket/${t.key}`;
-  }
-}
+export const ticketStageHash = (t: TicketSummary): string => globalStageHash(t);
 
 export interface ActiveTicketState {
   activeTicket: TicketSummary | null;

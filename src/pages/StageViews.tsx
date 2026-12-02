@@ -5,10 +5,9 @@ import { useData } from '../lib/data';
 import { tr } from '../lib/i18n';
 import { Icon } from '../lib/Icon';
 import { Empty, STAGE_NAME, Tag, go, stageTone, useUi } from '../lib/ui';
-import { TaskDagView } from '../components/TaskDagView';
-import { ReviewTab } from './TicketReview';
 import { ProjectBindings } from './Ticket';
-import { AcceptTab, TasksTab } from './TicketTasks';
+import { StageBody } from './StageBody';
+import { ticketStageHash, type StageId } from '../lib/route';
 
 function ActiveTicketGuard({
   stageTitle,
@@ -70,10 +69,12 @@ function ActiveTicketGuard({
 
 function StageSubhead({
   d,
+  stage,
   badge,
   right,
 }: {
   d: TicketDetail;
+  stage: StageId;
   badge: string;
   right?: ReactNode;
 }) {
@@ -88,7 +89,7 @@ function StageSubhead({
       </div>
       <div className="row" style={{ gap: 7, flexShrink: 0 }}>
         {right}
-        <a className="btn ghost sm" href={`#/ticket/${t.key}`}>
+        <a className="btn ghost sm" href={ticketStageHash(t.key, stage)} title={tr('在工单页里打开同一阶段')}>
           {tr('工单全貌')}
         </a>
       </div>
@@ -109,6 +110,7 @@ export function ReviewStagePage() {
           <div className="stage-page">
             <StageSubhead
               d={d}
+              stage="review"
               badge={`PRD v${ver}${d.ticket.finalized_version_id ? tr(' · 已定稿') : ''}`}
               right={
                 <>
@@ -127,7 +129,7 @@ export function ReviewStagePage() {
               }
             />
             <div className="stage-body">
-              <ReviewTab d={d} reload={reload} onBind={canBind ? () => setBinding(true) : undefined} />
+              <StageBody stage="review" d={d} reload={reload} onBind={canBind ? () => setBinding(true) : undefined} />
             </div>
             {binding && (
               <ProjectBindings key={d.ticket.id} d={d} reload={reload} onClose={() => setBinding(false)} />
@@ -140,57 +142,24 @@ export function ReviewStagePage() {
 }
 
 export function DagStagePage() {
-  const [mode, setMode] = useState<'dag' | 'list'>('dag');
-  const ui = useUi();
-  const { reload: reloadAll } = useData();
-
   return (
     <ActiveTicketGuard stageTitle={tr('任务拆解')}>
       {(d, reload) => {
         const liveCount = d.tasks.filter((k) => k.status !== 'cancelled').length;
-        const startAll = async () => {
-          const ok = await ui.attempt(api.developmentStart(d.ticket.id), tr('已按依赖启动可执行子任务'));
-          if (ok !== undefined) {
-            await Promise.all([reload(), reloadAll()]);
-            go('#/runs');
-          }
-        };
         return (
           <div className="stage-page">
             <StageSubhead
               d={d}
+              stage="tasks"
               badge={`${liveCount} ${tr('个子任务')}`}
               right={
-                <>
-                  <div className="seg">
-                    <button className={mode === 'dag' ? 'on' : ''} onClick={() => setMode('dag')}>
-                      <Icon name="dag" size={12} />
-                      {tr('拓扑图')}
-                    </button>
-                    <button className={mode === 'list' ? 'on' : ''} onClick={() => setMode('list')}>
-                      <Icon name="list" size={12} />
-                      {tr('任务列表')}
-                    </button>
-                  </div>
-                  <a className="btn sm" href="#/runs">
-                    {tr('03 并发舞台 →')}
-                  </a>
-                </>
+                <a className="btn sm" href="#/runs">
+                  {tr('03 并发舞台 →')}
+                </a>
               }
             />
             <div className="stage-body">
-              {mode === 'dag' ? (
-                <TaskDagView
-                  d={d}
-                  reload={async () => {
-                    await Promise.all([reload(), reloadAll()]);
-                  }}
-                  onOpenAdd={() => setMode('list')}
-                  onStartAll={() => void startAll()}
-                />
-              ) : (
-                <TasksTab d={d} reload={reload} />
-              )}
+              <StageBody stage="tasks" d={d} reload={reload} tasksMode="dag" />
             </div>
           </div>
         );
@@ -226,6 +195,7 @@ export function AcceptStagePage() {
           <div className="stage-page">
             <StageSubhead
               d={d}
+              stage="accept"
               badge={tr('{0} 个可验收分支', viewable.length)}
               right={
                 <>
@@ -242,7 +212,7 @@ export function AcceptStagePage() {
               }
             />
             <div className="stage-body">
-              <AcceptTab d={d} reload={reload} />
+              <StageBody stage="accept" d={d} reload={reload} />
             </div>
           </div>
         );
