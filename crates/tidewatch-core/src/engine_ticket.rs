@@ -1204,6 +1204,7 @@ impl Inner {
         // 运行的终态和它的结论（预审结果 / 建议、工单状态）在同一次持锁里写入：
         // 否则界面可能读到"运行已成功、工单还在预审中"的中间状态。
         let finish = Some((status, error.as_deref()));
+        self.flush_events();
         match &res {
             Ok(text) => self.conclude_ticket_run(run, Ok(text), finish),
             Err(e) => self.conclude_ticket_run(run, Err(&e.to_string()), finish),

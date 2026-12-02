@@ -300,6 +300,40 @@ pub fn add_event(
     Ok(ev)
 }
 
+/// 这轮运行已落库日志的最大序号（没有时为 0）。
+pub fn max_seq(conn: &Connection, run_id: &str) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM run_event WHERE run_id = ?1",
+        [run_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// 在一个事务里写入一批已编好序号的日志，返回写进去的（序号冲突的那条跳过）。
+pub fn add_events(conn: &mut Connection, rows: Vec<RunEventRow>) -> Result<Vec<RunEventRow>> {
+    let tx = conn.transaction()?;
+    let mut written = Vec::with_capacity(rows.len());
+    {
+        let mut st = tx.prepare_cached(
+            "INSERT INTO run_event (run_id, seq, ts, type, payload_json) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for ev in rows {
+            match st.execute(rusqlite::params![
+                ev.run_id,
+                ev.seq,
+                ev.ts,
+                ev.kind,
+                ev.payload.to_string()
+            ]) {
+                Ok(_) => written.push(ev),
+                Err(e) => eprintln!("运行日志 {}#{} 没有写入：{e}", ev.run_id, ev.seq),
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(written)
+}
+
 pub fn events(conn: &Connection, run_id: &str, after_seq: i64) -> Result<Vec<RunEventRow>> {
     let mut st = conn.prepare(
         "SELECT run_id, seq, ts, type, payload_json FROM run_event WHERE run_id = ?1 AND seq > ?2 ORDER BY seq",

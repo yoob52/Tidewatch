@@ -75,6 +75,9 @@ fn remove(app: &AppHandle) {
 
 /// 托盘窗口只能在主线程销毁，确认框的回调在别的线程上，所以统一切回主线程退出。
 fn exit(app: &AppHandle) {
+    if let Some(s) = app.try_state::<AppState>() {
+        s.engine.flush_logs();
+    }
     let handle = app.clone();
     if app
         .run_on_main_thread(move || {

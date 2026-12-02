@@ -267,6 +267,19 @@ pub struct RejectInput {
 
 const MAX_PATCH_BYTES: usize = 2 * 1024 * 1024;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// 运行日志攒够这么多条或过了这么久就在一个事务里写一批，不让每行输出都去抢写锁。
+const EVENT_BATCH: usize = 32;
+const EVENT_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
+
+/// 还没落库的运行日志。
+#[derive(Default)]
+struct PendingEvents {
+    rows: Vec<RunEventRow>,
+    /// 有日志还没落库的运行下一条的序号；落库后就去掉，下次从库里接着取。
+    next_seq: HashMap<String, i64>,
+    /// 引擎收尾时置位，日志线程写完最后一批就退出。
+    closed: bool,
+}
 
 struct Inner {
     db: Db,
@@ -290,6 +303,10 @@ struct Inner {
     /// 用户暂停了调度流：排队的运行留在队列里，暂停时间（RFC 3339）。只在内存里，重启后恢复派发。
     paused: Mutex<Option<String>>,
     workers: Mutex<Vec<JoinHandle<()>>>,
+    events: Mutex<PendingEvents>,
+    events_cv: Condvar,
+    /// 同一时间只有一处在落库，推给界面的日志才按顺序。
+    flushing: Mutex<()>,
 }
 
 /// [`Engine::hold`] 的守卫：丢弃时恢复派发。
@@ -305,6 +322,7 @@ impl Drop for Hold {
 pub struct Engine {
     inner: Arc<Inner>,
     scheduler: Mutex<Option<JoinHandle<()>>>,
+    event_writer: Mutex<Option<JoinHandle<()>>>,
     /// 数据目录的独占锁，引擎存在期间一直持有。
     _instance_lock: std::fs::File,
 }
@@ -338,7 +356,14 @@ impl Engine {
             hold: AtomicBool::new(false),
             paused: Mutex::new(None),
             workers: Mutex::new(Vec::new()),
+            events: Mutex::new(PendingEvents::default()),
+            events_cv: Condvar::new(),
+            flushing: Mutex::new(()),
         });
+        let writer = inner.clone();
+        let event_writer = std::thread::Builder::new()
+            .name("tw-events".into())
+            .spawn(move || writer.event_loop())?;
         let sched = inner.clone();
         let handle = std::thread::Builder::new()
             .name("tw-scheduler".into())
@@ -346,6 +371,7 @@ impl Engine {
         Ok(Engine {
             inner,
             scheduler: Mutex::new(Some(handle)),
+            event_writer: Mutex::new(Some(event_writer)),
             _instance_lock: instance_lock,
         })
     }
@@ -891,6 +917,11 @@ impl Engine {
         self.inner.scheduler_status()
     }
 
+    /// 把还在缓冲里的运行日志立刻落库（进程马上要退出时用）。
+    pub fn flush_logs(&self) {
+        self.inner.flush_events();
+    }
+
     /// 停掉所有运行并等线程退出。
     pub fn shutdown(&self) {
         self.inner.shutdown.store(true, Ordering::SeqCst);
@@ -905,6 +936,13 @@ impl Engine {
         for h in workers {
             let _ = h.join();
         }
+        // 运行线程都停了再收日志线程，最后一批日志不会丢
+        self.inner.events.lock().unwrap().closed = true;
+        self.inner.events_cv.notify_all();
+        if let Some(h) = self.event_writer.lock().unwrap().take() {
+            let _ = h.join();
+        }
+        self.inner.flush_events();
     }
 }
 
@@ -1496,10 +1534,70 @@ impl Inner {
         }
     }
 
+    /// 记一条运行日志：先放进缓冲，由日志线程批量落库后再推给界面。
+    /// 状态和错误立刻落库，界面和接口看到运行结束时日志已经完整。
     fn log(&self, run_id: &str, kind: &str, payload: serde_json::Value) {
-        let row = runs::add_event(&lock(&self.db), run_id, kind, &payload);
-        if let Ok(event) = row {
-            self.emit(EngineEvent::RunEvent { event });
+        let mut pending = self.events.lock().unwrap();
+        let seq = match pending.next_seq.get(run_id) {
+            Some(seq) => *seq,
+            None => runs::max_seq(&crate::db::read(&self.db), run_id).unwrap_or(0) + 1,
+        };
+        pending.next_seq.insert(run_id.to_string(), seq + 1);
+        pending.rows.push(RunEventRow {
+            run_id: run_id.into(),
+            seq,
+            ts: crate::util::now(),
+            kind: kind.into(),
+            payload,
+        });
+        let full = pending.rows.len() >= EVENT_BATCH;
+        drop(pending);
+        if matches!(kind, "status" | "error") {
+            self.flush_events();
+        } else if full {
+            self.events_cv.notify_all();
+        }
+    }
+
+    /// 把缓冲里的运行日志在一个事务里写进库，再推给界面。
+    fn flush_events(&self) {
+        let _turn = self.flushing.lock().unwrap_or_else(|e| e.into_inner());
+        let rows = std::mem::take(&mut self.events.lock().unwrap().rows);
+        if rows.is_empty() {
+            return;
+        }
+        let written = runs::add_events(&mut lock(&self.db), rows);
+        {
+            let mut pending = self.events.lock().unwrap();
+            let PendingEvents { rows, next_seq, .. } = &mut *pending;
+            next_seq.retain(|id, _| rows.iter().any(|r| &r.run_id == id));
+        }
+        match written {
+            Ok(rows) => {
+                for event in rows {
+                    self.emit(EngineEvent::RunEvent { event });
+                }
+            }
+            Err(e) => eprintln!("写入运行日志失败：{e}"),
+        }
+    }
+
+    fn event_loop(self: Arc<Self>) {
+        loop {
+            let closed = {
+                let pending = self.events.lock().unwrap();
+                let (pending, _) = self
+                    .events_cv
+                    .wait_timeout_while(pending, EVENT_FLUSH_INTERVAL, |p| {
+                        p.rows.len() < EVENT_BATCH && !p.closed
+                    })
+                    .unwrap();
+                pending.closed
+            };
+            self.flush_events();
+            if closed {
+                return;
+            }
         }
     }
 
@@ -1565,6 +1663,8 @@ impl Inner {
         let mut ticket_key = String::new();
         let mut task_title = String::new();
         let mut unblocked = vec![];
+        // 运行标为结束前，这轮的日志都已落库
+        self.flush_events();
         let res: Result<()> = (|| {
             let mut conn = lock(&self.db);
             runs::set_fields(
