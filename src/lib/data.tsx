@@ -2,9 +2,9 @@ import { tr } from './i18n';
 // 全局数据：列表类的数据整个应用共用一份，按变化频率拆成三块分别刷新：
 // 工单与运行跟着引擎的每次「有变化」刷新；项目、Provider、设置只在本地操作后或全局变化时刷新；
 // 统计要跑全表聚合，只在一轮运行结束、打开总览/统计页或手动刷新时重算。
-import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { api, type EngineEvent, type Project, type Provider, type RunRow, type Settings, type Stats, type TicketSummary } from './api';
-import { useLoad } from './ui';
+import { runActive, useLoad } from './ui';
 
 export interface LiveData {
   tickets: TicketSummary[];
@@ -84,6 +84,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const reload = useCallback(async () => {
     await Promise.all([reloadLive(), reloadConfig(), reloadStats()]);
   }, [reloadLive, reloadConfig, reloadStats]);
+  // 预审、拆分这类工单级运行结束时不发 run_finished：看到任何一轮运行从进行中变成结束就重算统计
+  const activeRuns = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!live.data) return;
+    const now = new Set(live.data.runs.filter((r) => runActive(r.status)).map((r) => r.id));
+    const ended = [...activeRuns.current].some((id) => !now.has(id));
+    activeRuns.current = now;
+    if (ended) void reloadStats();
+  }, [live.data, reloadStats]);
   const statsValue = useMemo(() => (stats.data ? { stats: stats.data, reloadStats } : null), [stats.data, reloadStats]);
 
   if (!live.data || !config.data || !statsValue) {
