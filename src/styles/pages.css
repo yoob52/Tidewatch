@@ -586,3 +586,6 @@ pre.plain.boxed{border:1px solid var(--line);border-radius:var(--r);background:v
 .wf-side.rejected{color:var(--cinnabar)}
 .wf-side.current{font-weight:600}
 .wf-mark{width:12px;text-align:center}
+.cap-matrix td p{color:var(--ink-3);font-size:11.5px;margin-top:2px}
+.cap-matrix tbody tr:hover{background:none;cursor:default}
+.cap-matrix .dim{opacity:.55}
