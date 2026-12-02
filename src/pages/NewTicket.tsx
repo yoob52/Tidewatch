@@ -115,6 +115,9 @@ export function NewTicketPage() {
       );
     })
     .sort((a, b) => b.config.priority - a.config.priority)[0];
+  const chosen = workflowId ? workflows.find((w) => w.id === workflowId) : autoMatch;
+  // 跟后端 effective() 一样：模板没填就是只有 Bug 能跳过预审
+  const fastTrack = chosen?.config.strategy.skip_review ?? type === 'bug';
 
   // 粘贴 / 拖进来的截图：存成用户图（默认权威），在光标处插入引用
   const addImages = async (files: File[], el: HTMLTextAreaElement | null) => {
@@ -202,7 +205,14 @@ export function NewTicketPage() {
           return;
         }
       } else if (to !== 'draft') {
-        await api.ticketTransition(t.id, to);
+        try {
+          await api.ticketTransition(t.id, to);
+        } catch (e) {
+          ui.toast(tr('已创建 {0}（草稿），但没能开始开发：{1}', t.key, String(e)));
+          await reload();
+          go(`#/ticket/${t.key}`);
+          return;
+        }
         note = STAGE_NAME[to];
       }
       if (to === 'developing') {
@@ -469,7 +479,7 @@ export function NewTicketPage() {
       </aside>
       <footer className="new-f">
         <span className="dim">
-          {showProps && type === 'bug' ? tr('Bug 走快速通道：跳过预审与人工审核，直接进入开发') : tr('需求工单要经过预审与人工审核后才能开发')}
+          {showProps && fastTrack ? tr('快速通道：跳过预审与人工审核，直接进入开发') : tr('需求工单要经过预审与人工审核后才能开发')}
         </span>
         <span className="grow" />
         <a className="btn ghost" href="#/board">
@@ -478,7 +488,7 @@ export function NewTicketPage() {
         <button className="btn" disabled={saving} onClick={() => void save('draft')}>
           {tr('保存为草稿')}
         </button>
-        {showProps && type === 'bug' ? (
+        {showProps && fastTrack ? (
           <button className="btn primary" disabled={saving} onClick={() => void save('developing')}>
             <Icon name="zap" size={14} />
             {tr('保存并开始修复')}

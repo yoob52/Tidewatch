@@ -2,7 +2,7 @@ import { tr } from '../lib/i18n';
 // 工单详情：概览 / PRD / 子任务 / 验收 / 运行记录
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, type ReworkTarget, type StageState, type TicketDetail, type TicketStatus, type TimelineEvent, type Workflow } from '../lib/api';
-import { GATE_NAME, REWORK_NAME, STAGE_KIND } from '../components/WorkflowEditor';
+import { GATE_NAME, REJECT_FROM, REWORK_NAME, STAGE_KIND } from '../components/WorkflowEditor';
 import { useData } from '../lib/data';
 import { FLOW } from '../lib/flow';
 import { useConfirmTicketRun } from '../lib/start';
@@ -158,14 +158,14 @@ export function TicketPage({ ticketKey, tab }: { ticketKey: string; tab?: string
 
   // 主按钮：每个阶段最常用的那一步；其余流转放在旁边
   const primary: Partial<Record<TicketStatus, TicketStatus>> = {
-    draft: t.type === 'bug' ? 'developing' : 'ai_review',
+    draft: d.strategy.skip_review ? 'developing' : 'ai_review',
     ai_review: 'human_review',
     human_review: 'finalized',
     finalized: 'developing',
     acceptance: 'done',
   };
   const flow = Object.entries(FLOW[t.status] ?? {}).filter(
-    ([to]) => !(t.status === 'draft' && to === 'developing' && t.type !== 'bug') && !(t.status === 'developing' && to === 'acceptance'),
+    ([to]) => !(t.status === 'draft' && to === 'developing' && !d.strategy.skip_review) && !(t.status === 'developing' && to === 'acceptance'),
   ) as [TicketStatus, string][];
 
   return (
@@ -370,8 +370,6 @@ function describe(e: TimelineEvent, d: TicketDetail): [IconName, string, string]
   }
 }
 
-const STATUS_ORDER = ['draft', 'ai_review', 'human_review', 'finalized', 'developing', 'acceptance', 'done'];
-
 const STAGE_STATUS: Record<StageState['status'], [string, string]> = {
   pending: [tr('待处理'), 'line'],
   running: [tr('执行中'), 'tide'],
@@ -390,7 +388,7 @@ function StageAction({ d, s }: { d: TicketDetail; s: StageState }) {
   const [statusName, statusCls] = STAGE_STATUS[s.status] ?? STAGE_STATUS.pending;
   const allChecked = s.checklist.every((_, i) => checked.includes(i));
   const running = s.status === 'running';
-  const targets = Object.keys(REWORK_NAME).filter((k) => STATUS_ORDER.indexOf(k) <= STATUS_ORDER.indexOf(d.ticket.status));
+  const targets = REJECT_FROM[d.ticket.status] ?? [];
   const pass = async () => {
     const done = await ui.attempt(api.ticketStagePass(d.ticket.id, s.id, note), tr('「{0}」已通过', s.name));
     if (done) setNote('');

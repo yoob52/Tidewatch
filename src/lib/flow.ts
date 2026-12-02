@@ -4,7 +4,7 @@ import type { TicketStatus, TicketSummary } from './api';
 import { STAGE_NAME } from './ui';
 
 export const FLOW: Partial<Record<TicketStatus, Partial<Record<TicketStatus, string>>>> = {
-  draft: { ai_review: tr('提交预审'), developing: tr('Bug 快速通道') },
+  draft: { ai_review: tr('提交预审'), developing: tr('快速通道') },
   ai_review: { human_review: tr('停止预审') },
   human_review: { ai_review: tr('重新预审'), finalized: tr('定稿') },
   finalized: { developing: tr('开始开发'), human_review: tr('发起变更') },
@@ -27,7 +27,5 @@ export function canMove(t: TicketSummary, to: TicketStatus): { ok: boolean; labe
   const from = t.status;
   const label = FLOW[from]?.[to];
   if (!label) return { ok: false, why: tr('「{0}」不能直接到「{1}」。{2}', STAGE_NAME[from], STAGE_NAME[to], WHY[from] ?? '') };
-  if (from === 'draft' && to === 'developing' && t.type !== 'bug')
-    return { ok: false, why: tr('只有 Bug 可以走快速通道跳过 PRD 审核，需求工单请先提交预审。') };
   return { ok: true, label };
 }

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, type Gate, type Priority, type Stage, type StageKind, type Strategy, type TicketType, type WorkflowInput } from '../lib/api';
+import { api, type Gate, type Priority, type ReworkTarget, type Stage, type StageKind, type Strategy, type TicketStatus, type TicketType, type WorkflowInput } from '../lib/api';
 import { useConfig } from '../lib/data';
 import { tr } from '../lib/i18n';
 import { Icon } from '../lib/Icon';
@@ -33,6 +33,31 @@ export const STAGE_KIND: Record<StageKind, { name: string; icon: IconName }> = {
 };
 
 export const REWORK_NAME: Record<string, string> = { draft: tr('草稿'), human_review: tr('人工审核'), developing: tr('开发中') };
+
+/** 工单在各状态下能打回到哪里（跟后端 rework 一致；等于当前状态就是原地重做）。 */
+export const REJECT_FROM: Partial<Record<TicketStatus, ReworkTarget[]>> = {
+  draft: ['draft'],
+  ai_review: ['draft'],
+  human_review: ['draft', 'human_review'],
+  finalized: ['human_review'],
+  developing: ['human_review', 'developing'],
+  acceptance: ['developing'],
+};
+
+/** 挂点生效时工单可能处在的状态。 */
+const GATE_STATUSES: Record<Gate, TicketStatus[]> = {
+  before_review: ['draft'],
+  before_finalize: ['human_review'],
+  before_develop: ['finalized'],
+  before_merge: ['developing', 'acceptance'],
+  before_done: ['acceptance'],
+};
+
+/** 挂点上的环节在任何生效状态下都能打回到的目标。 */
+function gateRejectTargets(gate: Gate): ReworkTarget[] {
+  const [first, ...rest] = GATE_STATUSES[gate].map((st) => REJECT_FROM[st] ?? []);
+  return (first ?? []).filter((x) => rest.every((r) => r.includes(x)));
+}
 
 const ROLE_NAME: Record<Stage['approver_role'], string> = { '': tr('任何人'), owner: tr('仅所有者'), member: tr('所有者和成员') };
 
@@ -186,9 +211,9 @@ function StageCard({
             <Field label={tr('打回到')}>
               <select className="input" value={s.reject_to} onChange={(e) => onChange({ reject_to: e.target.value as Stage['reject_to'] })}>
                 <option value="">{tr('按挂点决定')}</option>
-                {Object.entries(REWORK_NAME).map(([k, n]) => (
+                {[...new Set([...gateRejectTargets(s.gate), ...(s.reject_to ? [s.reject_to] : [])])].map((k) => (
                   <option key={k} value={k}>
-                    {n}
+                    {REWORK_NAME[k]}
                   </option>
                 ))}
               </select>
@@ -219,7 +244,16 @@ export function WorkflowEditor({
 }) {
   const ui = useUi();
   const { projects } = useConfig();
-  const [f, setF] = useState<WorkflowInput>(() => ({ ...initial, config: { ...blankWorkflow().config, ...initial.config, strategy: { ...EMPTY_STRATEGY, ...initial.config.strategy } } }));
+  const [f, setF] = useState<WorkflowInput>(() => ({
+    ...initial,
+    config: {
+      ...blankWorkflow().config,
+      ...initial.config,
+      // 旧模板的环节没有 kind，后端按人工闸口处理
+      stages: initial.config.stages.map((s) => ({ ...s, kind: STAGE_KIND[s.kind] ? s.kind : 'human' })),
+      strategy: { ...EMPTY_STRATEGY, ...initial.config.strategy },
+    },
+  }));
   const [labels, setLabels] = useState(initial.config.labels.join(', '));
   const c = f.config;
   const cfg = (patch: Partial<WorkflowInput['config']>) => setF((x) => ({ ...x, config: { ...x.config, ...patch } }));
@@ -344,6 +378,7 @@ export function WorkflowEditor({
                         />
                       )}
                       {off && <span className="tag amber">{tr('跳过预审时不经过这里')}</span>}
+                      {gate === 'before_develop' && skipsReview && items.length > 0 && <span className="tag amber">{tr('从草稿直接开发时不经过这里')}</span>}
                     </div>
                     {items.map(([s, i], k) => (
                       <StageCard
