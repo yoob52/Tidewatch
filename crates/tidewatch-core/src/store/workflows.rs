@@ -582,6 +582,16 @@ pub fn assign(conn: &Connection, ticket_id: &str, manual: Option<&str>) -> Resul
     Ok(())
 }
 
+/// 两个环节定义是不是同一个检查（改名、改说明不算）。
+fn same_check(a: &Stage, b: &Stage) -> bool {
+    let plain = |s: &Stage| Stage {
+        name: String::new(),
+        hint: String::new(),
+        ..s.clone()
+    };
+    a.id == b.id && plain(a) == plain(b)
+}
+
 /// 手动给工单换模板（`None` 重新按规则匹配）。已完成 / 已取消的不能换。
 pub fn set_ticket_workflow(
     conn: &Connection,
@@ -613,7 +623,7 @@ pub fn set_ticket_workflow(
         let same = old
             .iter()
             .find(|s| s.id == r.stage_id)
-            .is_some_and(|o| new.contains(o));
+            .is_some_and(|o| new.iter().any(|n| same_check(o, n)));
         if !same {
             conn.execute(
                 "DELETE FROM ticket_stage WHERE ticket_id = ?1 AND stage_id = ?2",
