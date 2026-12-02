@@ -2,7 +2,7 @@ import { tr } from '../lib/i18n';
 // 新建工单：左边放原文，右边是预填的属性
 import { open } from '@tauri-apps/plugin-dialog';
 import { useEffect, useRef, useState } from 'react';
-import { api, type Priority, type TicketDraft, type TicketStatus, type TicketType } from '../lib/api';
+import { api, type Priority, type TicketDraft, type TicketStatus, type TicketType, type Workflow } from '../lib/api';
 import { useData } from '../lib/data';
 import { Icon } from '../lib/Icon';
 import { imageFiles, imageMd, insertAt, parseImages, selectionOf, uploadImage } from '../lib/images';
@@ -28,6 +28,9 @@ export function NewTicketPage() {
   const [picked, setPicked] = useState<string[]>([]);
   const [labels, setLabels] = useState('');
   const [due, setDue] = useState('');
+  const [workflows, setWorkflows] = useState<Workflow[]>([]);
+  /** 手动指定的流程模板；空 = 按规则自动匹配。 */
+  const [workflowId, setWorkflowId] = useState('');
   const [recognized, setRecognized] = useState(false);
   const [bugInfo, setBugInfo] = useState<TicketDraft['bug_info']>(null);
   const [reasons, setReasons] = useState<string[]>([]);
@@ -98,6 +101,24 @@ export function NewTicketPage() {
     await recognize(doc.markdown);
   };
 
+  useEffect(() => void api.workflowList().then((l) => setWorkflows(l.filter((w) => w.enabled)), () => undefined), []);
+  const labelList = labels.split(/[,，\s]+/).filter(Boolean);
+  // 跟后端一样的匹配规则：不填不限，填了都要满足，同时匹配取优先级大的
+  const autoMatch = workflows
+    .filter((w) => {
+      const c = w.config;
+      return (
+        (!c.ticket_types.length || c.ticket_types.includes(type)) &&
+        (!c.project_ids.length || picked.some((p) => c.project_ids.includes(p))) &&
+        (!c.labels.length || labelList.some((l) => c.labels.includes(l))) &&
+        (!c.priorities.length || c.priorities.includes(priority))
+      );
+    })
+    .sort((a, b) => b.config.priority - a.config.priority)[0];
+  const chosen = workflowId ? workflows.find((w) => w.id === workflowId) : autoMatch;
+  // 跟后端 effective() 一样：模板没填就是只有 Bug 能跳过预审
+  const fastTrack = chosen?.config.strategy.skip_review ?? type === 'bug';
+
   // 粘贴 / 拖进来的截图：存成用户图（默认权威），在光标处插入引用
   const addImages = async (files: File[], el: HTMLTextAreaElement | null) => {
     const sel = selectionOf(el);
@@ -160,7 +181,7 @@ export function NewTicketPage() {
         title: title.trim(),
         type,
         priority,
-        labels: labels.split(/[,，\s]+/).filter(Boolean),
+        labels: labelList,
         due_date: due || null,
         content_md: raw,
         projects: bindings,
@@ -169,6 +190,7 @@ export function NewTicketPage() {
         source_kind: mode === 'file' ? 'file' : 'manual',
         default_agent: null,
         default_provider_id: null,
+        workflow_id: workflowId || null,
       });
       let note = STAGE_NAME.draft;
       if (to === 'ai_review') {
@@ -183,7 +205,14 @@ export function NewTicketPage() {
           return;
         }
       } else if (to !== 'draft') {
-        await api.ticketTransition(t.id, to);
+        try {
+          await api.ticketTransition(t.id, to);
+        } catch (e) {
+          ui.toast(tr('已创建 {0}（草稿），但没能开始开发：{1}', t.key, String(e)));
+          await reload();
+          go(`#/ticket/${t.key}`);
+          return;
+        }
         note = STAGE_NAME[to];
       }
       if (to === 'developing') {
@@ -426,6 +455,18 @@ export function NewTicketPage() {
                   <input className="input" type="date" value={due} onChange={(e) => setDue(e.target.value)} />
                 </Field>
               </div>
+              {workflows.length > 0 && (
+                <Field label={tr('流程模板')} hint={tr('建单时固化，之后改模板不影响这张工单')}>
+                  <select className="input" value={workflowId} onChange={(e) => setWorkflowId(e.target.value)}>
+                    <option value="">{autoMatch ? tr('自动匹配：{0}', autoMatch.name) : tr('自动匹配：内置流程')}</option>
+                    {workflows.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
             </>
           ) : (
             <div className="rec-empty">
@@ -438,7 +479,7 @@ export function NewTicketPage() {
       </aside>
       <footer className="new-f">
         <span className="dim">
-          {showProps && type === 'bug' ? tr('Bug 走快速通道：跳过预审与人工审核，直接进入开发') : tr('需求工单要经过预审与人工审核后才能开发')}
+          {showProps && fastTrack ? tr('快速通道：跳过预审与人工审核，直接进入开发') : tr('需求工单要经过预审与人工审核后才能开发')}
         </span>
         <span className="grow" />
         <a className="btn ghost" href="#/board">
@@ -447,7 +488,7 @@ export function NewTicketPage() {
         <button className="btn" disabled={saving} onClick={() => void save('draft')}>
           {tr('保存为草稿')}
         </button>
-        {showProps && type === 'bug' ? (
+        {showProps && fastTrack ? (
           <button className="btn primary" disabled={saving} onClick={() => void save('developing')}>
             <Icon name="zap" size={14} />
             {tr('保存并开始修复')}

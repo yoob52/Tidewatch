@@ -72,18 +72,57 @@ export interface Member {
   last_seen_at: string | null;
 }
 
-/** 自定义环节：卡在定稿前（人工审核时通过）或完成前（验收时通过）。 */
+/** 环节挂在主干的哪个位置。 */
+export type Gate = 'before_review' | 'before_finalize' | 'before_develop' | 'before_merge' | 'before_done';
+export type StageKind = 'human' | 'agent' | 'command';
+/** 打回时能退到的状态。 */
+export type ReworkTarget = 'draft' | 'human_review' | 'developing';
+
+/** 自定义环节：人工闸口 / AI 环节 / 命令门禁，挂在 5 个挂点上。 */
 export interface Stage {
   id: string;
   name: string;
-  gate: 'finalized' | 'done';
+  gate: Gate;
+  kind: StageKind;
   hint: string;
+  checklist: string[];
+  /** 空为任何人，owner 只有所有者，member 所有者和成员。 */
+  approver_role: '' | 'owner' | 'member';
+  /** 空按挂点决定。 */
+  reject_to: '' | ReworkTarget;
+  prompt: string;
+  agent: string | null;
+  model: string | null;
+  provider_id: string | null;
+  /** AI 环节没有阻塞问题时自动通过。 */
+  auto_pass: boolean;
+  command: string;
+  timeout_secs: number;
+}
+
+/** 流程级策略；null 继承全局设置。 */
+export interface Strategy {
+  skip_review: boolean | null;
+  auto_develop: boolean | null;
+  auto_cross_review: boolean | null;
+  auto_done: boolean | null;
+  default_permission: string | null;
+  default_agent: string | null;
 }
 
 export interface WorkflowConfig {
+  /** 匹配规则：为空不限，填了的都要满足。 */
   ticket_types: TicketType[];
+  project_ids: string[];
+  /** 带其中任一标签就算匹配。 */
+  labels: string[];
+  priorities: Priority[];
+  /** 多个模板都匹配时选大的。 */
+  priority: number;
+  gate_modes: Partial<Record<Gate, 'serial' | 'parallel'>>;
   stages: Stage[];
   auto_done: boolean;
+  strategy: Strategy;
 }
 
 export interface Workflow {
@@ -100,10 +139,40 @@ export interface WorkflowInput {
   enabled: boolean;
 }
 
-export interface StageState extends Stage {
+/** 工单建单时固化的模板。 */
+export interface WorkflowSnapshot {
+  id: string;
+  name: string;
+  config: WorkflowConfig;
+  taken_at: string;
+}
+
+/** 工单实际生效的策略。 */
+export interface Effective {
+  skip_review: boolean;
+  auto_develop: boolean;
+  auto_cross_review: boolean;
+  auto_done: boolean;
+  default_permission: string;
+  default_agent: string;
+}
+
+export interface StageState {
+  id: string;
+  name: string;
+  gate: Gate;
+  kind: StageKind;
+  hint: string;
+  checklist: string[];
+  approver_role: Stage['approver_role'];
+  status: 'pending' | 'running' | 'passed' | 'rejected';
   passed_at: string | null;
+  decided_at: string | null;
   actor: string | null;
   note: string | null;
+  /** AI / 命令环节的输出摘要。 */
+  output: string | null;
+  run_id: string | null;
   /** 现在轮到它。 */
   current: boolean;
 }
@@ -298,6 +367,8 @@ export interface TicketInput {
   source_kind?: 'manual' | 'file';
   default_agent: string | null;
   default_provider_id: string | null;
+  /** 手动指定的工作流模板；null 按规则自动匹配。 */
+  workflow_id?: string | null;
 }
 
 export interface Ticket {
@@ -324,6 +395,8 @@ export interface Ticket {
   created_at: string;
   updated_at: string;
   projects: TicketProject[];
+  /** 建单时固化的工作流模板。 */
+  workflow_id: string | null;
 }
 
 export interface TicketSummary extends Ticket {
@@ -828,6 +901,8 @@ export interface TicketDetail {
   assignee: string | null;
   source: TicketSource | null;
   stages: StageState[];
+  workflow: WorkflowSnapshot | null;
+  strategy: Effective;
 }
 
 export interface RunDetail {
@@ -924,6 +999,11 @@ export const api = {
   workflowDelete: (id: string) => invoke<void>('workflow_delete', { id }),
   ticketStagePass: (ticketId: string, stageId: string, note: string) =>
     invoke<StageState>('ticket_stage_pass', { ticketId, stageId, note }),
+  ticketStageReject: (ticketId: string, stageId: string, reason: string, to: ReworkTarget | null) =>
+    invoke<StageState>('ticket_stage_reject', { ticketId, stageId, reason, to }),
+  ticketStageRun: (ticketId: string, stageId: string) => invoke<StageState>('ticket_stage_run', { ticketId, stageId }),
+  ticketWorkflowSet: (ticketId: string, workflowId: string | null) => invoke<Ticket>('ticket_workflow_set', { ticketId, workflowId }),
+  workflowPresets: () => invoke<WorkflowInput[]>('workflow_presets'),
   syncSourceList: () => invoke<SyncSource[]>('sync_source_list'),
   /** secret：undefined 不动现有令牌 / App Secret，空串清除。 */
   syncSourceSave: (id: string | null, input: SourceInput, secret?: string) =>

@@ -1,7 +1,8 @@
 import { tr } from '../lib/i18n';
 // 工单详情：概览 / PRD / 子任务 / 验收 / 运行记录
-import { useMemo, useRef, useState } from 'react';
-import { api, type TicketDetail, type TicketStatus, type TimelineEvent } from '../lib/api';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api, type ReworkTarget, type StageState, type TicketDetail, type TicketStatus, type TimelineEvent, type Workflow } from '../lib/api';
+import { GATE_NAME, REJECT_FROM, REWORK_NAME, STAGE_KIND } from '../components/WorkflowEditor';
 import { useData } from '../lib/data';
 import { FLOW } from '../lib/flow';
 import { useConfirmTicketRun } from '../lib/start';
@@ -157,14 +158,14 @@ export function TicketPage({ ticketKey, tab }: { ticketKey: string; tab?: string
 
   // 主按钮：每个阶段最常用的那一步；其余流转放在旁边
   const primary: Partial<Record<TicketStatus, TicketStatus>> = {
-    draft: t.type === 'bug' ? 'developing' : 'ai_review',
+    draft: d.strategy.skip_review ? 'developing' : 'ai_review',
     ai_review: 'human_review',
     human_review: 'finalized',
     finalized: 'developing',
     acceptance: 'done',
   };
   const flow = Object.entries(FLOW[t.status] ?? {}).filter(
-    ([to]) => !(t.status === 'draft' && to === 'developing' && t.type !== 'bug') && !(t.status === 'developing' && to === 'acceptance'),
+    ([to]) => !(t.status === 'draft' && to === 'developing' && !d.strategy.skip_review) && !(t.status === 'developing' && to === 'acceptance'),
   ) as [TicketStatus, string][];
 
   return (
@@ -336,6 +337,18 @@ function describe(e: TimelineEvent, d: TicketDetail): [IconName, string, string]
       return [p.error ? 'alert' : 'spark', 'Agent', tr('委派给 {0} 的只读检查{1}', AGENTS[p.agent as string]?.name ?? p.agent, p.error ? tr('没有完成：{0}', p.error) : tr('完成'))];
     case 'comment':
       return ['edit', tr('你'), tr('评论：{0}', p.body ?? '')];
+    case 'stage_rejected':
+      return ['alert', tr('你'), tr('打回了环节「{0}」到{1}：{2}', p.stage ?? '', REWORK_NAME[p.to as string] ?? p.to ?? '', p.reason ?? '')];
+    case 'stage_started':
+      return ['play', tr('系统'), p.kind === 'command' ? tr('开始执行命令门禁「{0}」：{1}', p.stage ?? '', p.command ?? '') : tr('开始执行 AI 环节「{0}」', p.stage ?? '')];
+    case 'stage_finished':
+      return [
+        p.status === 'passed' ? 'check' : p.status === 'rejected' ? 'alert' : 'info',
+        tr('系统'),
+        p.status === 'passed' ? tr('环节「{0}」自动通过', p.stage ?? '') : p.status === 'rejected' ? tr('环节「{0}」没有通过', p.stage ?? '') : tr('环节「{0}」执行完，等人确认', p.stage ?? ''),
+      ];
+    case 'workflow_set':
+      return ['edit', tr('你'), p.name ? tr('把流程模板换成「{0}」', p.name) : tr('改回内置流程')];
     case 'stage_passed':
       return ['check', tr('你'), tr('通过了环节「{0}」{1}', p.stage ?? '', p.note ? tr('：{0}', p.note) : '')];
     case 'source_linked':
@@ -357,34 +370,169 @@ function describe(e: TimelineEvent, d: TicketDetail): [IconName, string, string]
   }
 }
 
-/** 自定义工作流：现在轮到的环节，由人点通过。 */
-function StageGate({ d }: { d: TicketDetail }) {
+const STAGE_STATUS: Record<StageState['status'], [string, string]> = {
+  pending: [tr('待处理'), 'line'],
+  running: [tr('执行中'), 'tide'],
+  passed: [tr('已通过'), 'moss'],
+  rejected: [tr('没通过'), 'cin'],
+};
+
+/** 一个轮到的环节：人工勾清单通过 / 打回，AI 和命令环节执行或重跑。 */
+function StageAction({ d, s }: { d: TicketDetail; s: StageState }) {
   const ui = useUi();
   const [note, setNote] = useState('');
-  const cur = d.stages.find((s) => s.current);
-  if (!cur) return null;
-  const same = d.stages.filter((s) => s.gate === cur.gate);
+  const [checked, setChecked] = useState<number[]>([]);
+  const [rejecting, setRejecting] = useState(false);
+  const [to, setTo] = useState<ReworkTarget | ''>('');
+  const kind = STAGE_KIND[s.kind] ?? STAGE_KIND.human;
+  const [statusName, statusCls] = STAGE_STATUS[s.status] ?? STAGE_STATUS.pending;
+  const allChecked = s.checklist.every((_, i) => checked.includes(i));
+  const running = s.status === 'running';
+  const targets = REJECT_FROM[d.ticket.status] ?? [];
   const pass = async () => {
-    const done = await ui.attempt(api.ticketStagePass(d.ticket.id, cur.id, note), tr('「{0}」已通过', cur.name));
+    const done = await ui.attempt(api.ticketStagePass(d.ticket.id, s.id, note), tr('「{0}」已通过', s.name));
     if (done) setNote('');
   };
+  const reject = async () => {
+    if (!note.trim()) {
+      ui.toast(tr('请写上打回原因'));
+      return;
+    }
+    const done = await ui.attempt(api.ticketStageReject(d.ticket.id, s.id, note, to || null), tr('已打回「{0}」', s.name));
+    if (done) {
+      setNote('');
+      setRejecting(false);
+    }
+  };
+  const run = () => void ui.attempt(api.ticketStageRun(d.ticket.id, s.id), tr('「{0}」开始执行', s.name));
+  return (
+    <div className={`wf-run ${s.kind}`}>
+      <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+        <span className="wf-kind" title={kind.name}>
+          <Icon name={kind.icon} size={13} />
+        </span>
+        <b>{s.name}</b>
+        <span className="dim">{GATE_NAME[s.gate] ?? s.gate}</span>
+        <span className={`tag ${statusCls}`}>{statusName}</span>
+        {s.approver_role === 'owner' && <span className="tag line">{tr('仅所有者')}</span>}
+      </div>
+      {s.hint && <div style={{ whiteSpace: 'pre-wrap', marginTop: 4 }}>{s.hint}</div>}
+      {s.kind === 'human' && s.checklist.length > 0 && (
+        <div className="wf-checklist">
+          {s.checklist.map((c, i) => (
+            <label key={i} className="row">
+              <input type="checkbox" checked={checked.includes(i)} onChange={() => setChecked((x) => (x.includes(i) ? x.filter((k) => k !== i) : [...x, i]))} />
+              {c}
+            </label>
+          ))}
+        </div>
+      )}
+      {s.status === 'rejected' && s.note && <div className="dim" style={{ marginTop: 4 }}>{tr('上次结果：{0}', s.note)}</div>}
+      {s.output && <pre className="wf-output">{s.output}</pre>}
+      {s.run_id && (
+        <a className="lnk" href={`#/runs/${s.run_id}`}>
+          {tr('查看运行日志 →')}
+        </a>
+      )}
+      <div className="row" style={{ gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
+        <input
+          className="input"
+          style={{ flex: 1, minWidth: 180 }}
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder={rejecting ? tr('打回原因（必填）') : tr('备注（可选）')}
+          aria-label={rejecting ? tr('打回原因') : tr('环节备注')}
+        />
+        {rejecting ? (
+          <>
+            <select className="input" style={{ width: 130 }} value={to} onChange={(e) => setTo(e.target.value as ReworkTarget | '')} aria-label={tr('打回到')}>
+              <option value="">{tr('按环节配置')}</option>
+              {targets.map((k) => (
+                <option key={k} value={k}>
+                  {tr('打回到{0}', REWORK_NAME[k])}
+                </option>
+              ))}
+            </select>
+            <button className="btn sm danger" onClick={() => void reject()}>
+              {tr('确认打回')}
+            </button>
+            <button className="btn sm ghost" onClick={() => setRejecting(false)}>
+              {tr('取消')}
+            </button>
+          </>
+        ) : (
+          <>
+            {s.kind !== 'human' && (
+              <button className="btn sm" disabled={running} onClick={run}>
+                <Icon name="play" size={12} />
+                {running ? tr('执行中…') : s.decided_at ? tr('重新执行') : tr('执行')}
+              </button>
+            )}
+            <button
+              className={`btn sm ${s.kind === 'human' ? 'primary' : ''}`}
+              disabled={running || !allChecked}
+              title={allChecked ? undefined : tr('先勾完检查清单')}
+              onClick={() => void pass()}
+            >
+              {s.kind === 'human' ? tr('通过') : tr('人工通过')}
+            </button>
+            <button className="btn sm ghost" disabled={running} onClick={() => setRejecting(true)}>
+              {tr('打回…')}
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 自定义工作流：现在轮到（或正在执行）的环节。 */
+function StageGate({ d }: { d: TicketDetail }) {
+  const active = d.stages.filter((s) => s.current || s.status === 'running');
+  if (!active.length) return null;
   return (
     <div className="callout tide">
       <Icon name="info" size={15} />
-      <div style={{ flex: 1 }}>
+      <div style={{ flex: 1, display: 'grid', gap: 10 }}>
         <b>
-          {tr('等待环节：')}{cur.name}{tr('（')}{same.indexOf(cur) + 1}/{same.length}{tr('）')}
-        </b>{' '}
-        {tr('通过之后才能')}{cur.gate === 'finalized' ? tr('定稿') : tr('完成这张工单')}{tr('。')}
-        {cur.hint && <div style={{ whiteSpace: 'pre-wrap', marginTop: 4 }}>{cur.hint}</div>}
-        <div className="row" style={{ gap: 6, marginTop: 8 }}>
-          <input className="input" style={{ flex: 1, minWidth: 180 }} value={note} onChange={(e) => setNote(e.target.value)} placeholder={tr('备注（可选）')} aria-label={tr('环节备注')} />
-          <button className="btn sm primary" onClick={() => void pass()}>
-            {tr('通过')}
-          </button>
-        </div>
+          {tr('等待环节')}
+          {d.workflow && <span className="dim">{tr('（{0}）', d.workflow.name)}</span>}
+        </b>
+        {active.map((s) => (
+          <StageAction key={`${s.id}:${s.status}:${s.decided_at ?? ''}`} d={d} s={s} />
+        ))}
       </div>
     </div>
+  );
+}
+
+/** 换流程模板：清空为按规则重新匹配。 */
+function WorkflowPicker({ d }: { d: TicketDetail }) {
+  const ui = useUi();
+  const [list, setList] = useState<Workflow[]>([]);
+  useEffect(() => void api.workflowList().then(setList, () => undefined), []);
+  const t = d.ticket;
+  const name = d.workflow?.name ?? tr('内置流程');
+  if (t.status === 'done' || t.status === 'cancelled') return <>{name}</>;
+  const options = list.filter((w) => w.enabled || w.id === t.workflow_id);
+  const change = async (id: string) => {
+    if (
+      d.stages.some((s) => s.decided_at) &&
+      !(await ui.confirm(tr('换流程模板？'), tr('新模板里检查内容变了的环节，之前的结果会作废、要重新过。'), tr('换模板')))
+    )
+      return;
+    await ui.attempt(api.ticketWorkflowSet(t.id, id || null), tr('已换成「{0}」', options.find((w) => w.id === id)?.name ?? tr('自动匹配')));
+  };
+  return (
+    <select className="input" value={t.workflow_id ?? ''} onChange={(e) => void change(e.target.value)} aria-label={tr('流程模板')}>
+      <option value="">{t.workflow_id ? tr('重新自动匹配') : tr('内置流程（自动匹配）')}</option>
+      {t.workflow_id && !options.some((w) => w.id === t.workflow_id) && <option value={t.workflow_id}>{name}</option>}
+      {options.map((w) => (
+        <option key={w.id} value={w.id}>
+          {w.name}
+        </option>
+      ))}
+    </select>
   );
 }
 
@@ -727,13 +875,20 @@ function OverviewTab({ d, reload, onBind }: TabProps & { onBind?: () => void }) 
           <dd>
             <Stamp type={t.type} /> {TYPES[t.type]?.name}
           </dd>
+          <dt>{tr('流程模板')}</dt>
+          <dd>
+            <WorkflowPicker d={d} />
+            {d.strategy.skip_review && <div className="dim">{tr('可跳过预审')}</div>}
+          </dd>
           {d.stages.length > 0 && (
             <>
               <dt>{tr('环节')}</dt>
               <dd>
                 {d.stages.map((s) => (
-                  <div key={s.id} className={s.passed_at ? '' : 'dim'} title={s.note ?? undefined}>
-                    {s.passed_at ? '✓' : s.current ? '→' : '·'} {s.name}
+                  <div key={s.id} className={`wf-side ${s.status}${s.current ? ' current' : ''}`} title={[GATE_NAME[s.gate], s.note].filter(Boolean).join(' · ')}>
+                    <span className="wf-mark">{s.status === 'passed' ? '✓' : s.status === 'rejected' ? '✗' : s.status === 'running' ? '…' : s.current ? '→' : '·'}</span>
+                    <Icon name={(STAGE_KIND[s.kind] ?? STAGE_KIND.human).icon} size={11} />
+                    {s.name}
                   </div>
                 ))}
               </dd>

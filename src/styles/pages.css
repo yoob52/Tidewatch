@@ -554,3 +554,35 @@ pre.plain.boxed{border:1px solid var(--line);border-radius:var(--r);background:v
 .stage-wait .rmain{background:color-mix(in srgb,var(--amber) 3%,var(--surface))}
 .stage-wait-body{flex:1;padding:14px 16px;display:flex;flex-direction:column;gap:12px;overflow:auto}
 .stage-deps{padding:10px 12px;border-radius:var(--r);border:1px dashed var(--line-2);background:var(--raised)}
+
+/* 自定义工作流：编辑器时间轴 + 环节卡片 */
+.wf-h{margin:14px 0 2px;font-size:13px}
+.wf-timeline{display:flex;flex-direction:column;padding-left:6px}
+.wf-step{position:relative;padding-left:18px;border-left:2px solid var(--line)}
+.wf-step:last-child{border-left-color:transparent}
+.wf-node{display:flex;align-items:center;gap:8px;margin-left:-25px;padding:2px 0}
+.wf-dot{width:10px;height:10px;border-radius:50%;background:var(--tide);border:2px solid var(--surface);box-shadow:0 0 0 1px var(--tide)}
+.wf-gate{display:flex;flex-direction:column;gap:8px;margin:6px 0 12px;padding:8px 10px;border:1px dashed var(--line-2);border-radius:var(--r);background:var(--sunk)}
+.wf-gate.off{opacity:.6}
+.wf-add .btn{color:var(--ink-3)}
+.wf-card{border:1px solid var(--line);border-left:3px solid var(--tide);border-radius:8px;background:var(--raised)}
+.wf-card.agent{border-left-color:var(--violet)}
+.wf-card.command{border-left-color:var(--amber)}
+.wf-card-head{display:flex;align-items:center;gap:6px;padding:6px 8px}
+.wf-card-head .input{flex:1;min-width:120px}
+.wf-card-body{padding:4px 10px 10px;border-top:1px solid var(--line)}
+.wf-card-body .row>.field{flex:1}
+.wf-kind{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:6px;background:var(--tide-wash);color:var(--tide-ink);flex:none}
+.agent>.wf-card-head .wf-kind,.wf-run.agent .wf-kind{background:var(--violet-wash);color:var(--violet)}
+.command>.wf-card-head .wf-kind,.wf-run.command .wf-kind{background:var(--amber-wash);color:var(--amber-ink)}
+.wf-strategy{display:grid;grid-template-columns:1fr auto;gap:8px 16px;align-items:center}
+.wf-strategy select.input{width:200px}
+/* 工单页：轮到的环节 */
+.wf-run{padding:8px 10px;border-radius:8px;background:var(--surface);border:1px solid var(--line)}
+.wf-checklist{display:grid;gap:4px;margin-top:6px}
+.wf-output{margin:6px 0 4px;max-height:180px;overflow:auto;padding:6px 8px;border-radius:6px;background:var(--term-bg);color:var(--term-ink);font:11.5px/1.5 var(--font-mono);white-space:pre-wrap;user-select:text}
+.wf-side{display:flex;align-items:center;gap:5px}
+.wf-side.pending:not(.current){color:var(--ink-3)}
+.wf-side.rejected{color:var(--cinnabar)}
+.wf-side.current{font-weight:600}
+.wf-mark{width:12px;text-align:center}
