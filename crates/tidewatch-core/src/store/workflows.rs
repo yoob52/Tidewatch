@@ -1049,11 +1049,12 @@ pub fn reset(conn: &Connection, t: &Ticket, to: &str) -> Result<()> {
     Ok(())
 }
 
-/// 启动时把上次没跑完的环节记成没通过，可以重跑。
+/// 启动时把上次没跑完的环节记成没通过，可以重跑。还在排队的 AI 环节照常等它的运行。
 pub fn recover_running(conn: &Connection) -> Result<usize> {
     Ok(conn.execute(
         "UPDATE ticket_stage SET status = 'rejected', note = '应用重启，执行被中断，可以重跑。', passed_at = ?1
-         WHERE status = 'running'",
+         WHERE status = 'running'
+           AND (run_id IS NULL OR run_id NOT IN (SELECT id FROM run WHERE status = 'queued'))",
         [crate::util::now()],
     )?)
 }
