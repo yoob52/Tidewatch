@@ -296,6 +296,48 @@ fn ticket_stage_pass(
         .map_err(err)
 }
 
+#[tauri::command(async)]
+fn ticket_stage_reject(
+    state: State,
+    ticket_id: String,
+    stage_id: String,
+    reason: String,
+    to: Option<String>,
+) -> CmdResult<workflows::StageState> {
+    state
+        .engine
+        .reject_stage(&ticket_id, &stage_id, &reason, to.as_deref())
+        .map_err(err)
+}
+
+/// 执行（或重跑）轮到的 AI 环节 / 命令门禁。
+#[tauri::command(async)]
+fn ticket_stage_run(
+    state: State,
+    ticket_id: String,
+    stage_id: String,
+) -> CmdResult<workflows::StageState> {
+    state.engine.run_stage(&ticket_id, &stage_id).map_err(err)
+}
+
+/// `workflow_id` 为空重新按规则匹配。
+#[tauri::command(async)]
+fn ticket_workflow_set(
+    state: State,
+    ticket_id: String,
+    workflow_id: Option<String>,
+) -> CmdResult<tickets::Ticket> {
+    state
+        .engine
+        .set_ticket_workflow(&ticket_id, workflow_id.as_deref())
+        .map_err(err)
+}
+
+#[tauri::command(async)]
+fn workflow_presets() -> Vec<workflows::WorkflowInput> {
+    workflows::presets()
+}
+
 // ---- 外部同步 ----
 
 #[tauri::command(async)]
@@ -577,6 +619,10 @@ struct TicketDetail {
     source: Option<sync::TicketSource>,
     /// 自定义工作流的环节，按顺序；没有工作流时为空。
     stages: Vec<workflows::StageState>,
+    /// 建单时固化的工作流模板。
+    workflow: Option<workflows::WorkflowSnapshot>,
+    /// 这张工单实际生效的策略（模板覆盖 + 全局默认）。
+    strategy: workflows::Effective,
     /// 负责人的名字。
     assignee: Option<String>,
 }
@@ -599,6 +645,8 @@ fn ticket_get(state: State, id: String) -> CmdResult<TicketDetail> {
         questions: questions::list_for_ticket(&conn, &ticket.id).map_err(err)?,
         source: sync::ticket_source(&conn, &ticket.id).map_err(err)?,
         stages: workflows::stages_of(&conn, &ticket).map_err(err)?,
+        workflow: workflows::snapshot_of(&conn, &ticket).map_err(err)?,
+        strategy: workflows::effective(&conn, &ticket).map_err(err)?,
         assignee: ticket
             .assignee_id
             .as_deref()
@@ -1658,6 +1706,10 @@ pub fn run() {
             workflow_save,
             workflow_delete,
             ticket_stage_pass,
+            ticket_stage_reject,
+            ticket_stage_run,
+            ticket_workflow_set,
+            workflow_presets,
             sync_source_list,
             sync_source_save,
             sync_source_delete,

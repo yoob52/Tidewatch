@@ -374,11 +374,24 @@ fn tokens_and_roles_gate_every_route() {
                     ..Default::default()
                 }],
                 auto_done: true,
+                ..Default::default()
             },
         },
     )
     .unwrap();
+    // 工单建单时固化了「没有模板」，新模板不影响它；要手动重新匹配
     let (_, detail) = f.http("GET", &path, Some(&f.viewer), None);
+    assert!(detail["stages"].as_array().unwrap().is_empty(), "{detail}");
+    let rematch = format!("{path}/workflow");
+    assert_eq!(
+        f.http("POST", &rematch, Some(&f.viewer), Some(json!({}))).0,
+        403
+    );
+    let (status, body) = f.http("POST", &rematch, Some(&f.member), Some(json!({})));
+    assert_eq!(status, 200, "{body}");
+    assert!(body["workflow_id"].is_string(), "{body}");
+    let (_, detail) = f.http("GET", &path, Some(&f.viewer), None);
+    assert_eq!(detail["workflow"]["name"], "带 QA", "{detail}");
     let stage = detail["stages"][0]["id"].as_str().unwrap().to_string();
     assert_eq!(detail["stages"][0]["current"], false, "工单还没到验收");
     let pass = format!("{path}/stages/{stage}/pass");

@@ -2169,6 +2169,7 @@ fn custom_workflow_stages_gate_finalize_and_done() {
                 ticket_types: types.iter().map(|t| t.to_string()).collect(),
                 stages,
                 auto_done,
+                ..Default::default()
             },
         };
     let wf = workflows::create(
@@ -2193,9 +2194,7 @@ fn custom_workflow_stages_gate_finalize_and_done() {
             .id
             .clone()
     };
-    // 一种类型只能有一个启用的工作流；环节要说清卡在哪
-    let e = workflows::create(&lock(f.db()), input(&["bug"], vec![], true)).unwrap_err();
-    assert!(e.to_string().contains("带评审的流程"), "{e}");
+    // 环节要说清卡在哪
     assert!(workflows::create(
         &lock(f.db()),
         input(&["chore"], vec![stage("x", "developing")], true)
@@ -2292,8 +2291,16 @@ fn custom_workflow_stages_gate_finalize_and_done() {
     assert_eq!(f.ticket_status(&bug2), "acceptance");
     tickets::transition(&mut lock(f.db()), &bug2, "done").unwrap();
 
-    // 删掉工作流：回到内置流程
+    // 删掉模板：已有工单按快照走；重新匹配后回到内置流程
     workflows::delete(&lock(f.db()), &wf.id).unwrap();
+    let feature_ticket = f.ticket(&feature);
+    assert_eq!(
+        workflows::stages_of(&lock(f.db()), &feature_ticket)
+            .unwrap()
+            .len(),
+        3
+    );
+    f.engine.set_ticket_workflow(&feature, None).unwrap();
     let feature_ticket = f.ticket(&feature);
     assert!(workflows::stages_of(&lock(f.db()), &feature_ticket)
         .unwrap()
@@ -2776,4 +2783,218 @@ fn task_agent_skips_inherited_provider_that_cannot_serve_it() {
     // 子任务自己选了不配的：照样报错
     save(Some("codex"), Some(&anthropic.id));
     assert!(plan().is_err());
+}
+
+#[test]
+fn workflow_profiles_match_snapshot_and_run_auto_stages() {
+    let f = fixture(2, None);
+    let human = |name: &str, gate: &str| workflows::Stage {
+        name: name.into(),
+        gate: gate.into(),
+        ..Default::default()
+    };
+    let save = |name: &str, config: workflows::WorkflowConfig| {
+        workflows::create(
+            &lock(f.db()),
+            workflows::WorkflowInput {
+                name: name.into(),
+                enabled: true,
+                config,
+            },
+        )
+        .unwrap()
+    };
+    // 预设都能存（默认不启用，不参与匹配）
+    for p in workflows::presets() {
+        assert!(!workflows::create(&lock(f.db()), p).unwrap().enabled);
+    }
+    let general = save(
+        "通用",
+        workflows::WorkflowConfig {
+            stages: vec![human("需求检查", "before_review")],
+            ..Default::default()
+        },
+    );
+    let core = save(
+        "核心",
+        workflows::WorkflowConfig {
+            labels: vec!["core".into()],
+            priority: 5,
+            gate_modes: std::collections::BTreeMap::from([(
+                "before_finalize".to_string(),
+                "parallel".to_string(),
+            )]),
+            stages: vec![
+                human("架构评审", "before_finalize"),
+                workflows::Stage {
+                    approver_role: "owner".into(),
+                    ..human("安全评审", "before_finalize")
+                },
+                workflows::Stage {
+                    kind: "command".into(),
+                    command: "exit 0".into(),
+                    ..human("构建检查", "before_develop")
+                },
+                workflows::Stage {
+                    kind: "command".into(),
+                    command: "echo lint-broken && exit 3".into(),
+                    ..human("代码规范", "before_develop")
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let hotfix = save(
+        "快修",
+        workflows::WorkflowConfig {
+            labels: vec!["hotfix".into()],
+            priority: 9,
+            strategy: workflows::Strategy {
+                skip_review: Some(true),
+                ..Default::default()
+            },
+            stages: vec![workflows::Stage {
+                kind: "agent".into(),
+                prompt: "检查 {{ticket}} 的描述是否完整".into(),
+                auto_pass: true,
+                ..human("AI 预检", "before_review")
+            }],
+            ..Default::default()
+        },
+    );
+    let new_ticket = |title: &str, labels: &[&str], workflow: Option<&str>| {
+        let mut conn = lock(f.db());
+        let t = tickets::create(
+            &mut conn,
+            tickets::TicketInput {
+                title: title.into(),
+                kind: "feature_backend".into(),
+                labels: labels.iter().map(|l| l.to_string()).collect(),
+                content_md: "正文".into(),
+                projects: vec![tickets::TicketProject {
+                    project_id: f.project_id.clone(),
+                    role: "backend".into(),
+                    subdir: None,
+                }],
+                workflow_id: workflow.map(String::from),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        tickets::set_criteria(&conn, &t.id, vec!["能用".into()]).unwrap();
+        t
+    };
+    let stages = |id: &str| {
+        let t = f.ticket(id);
+        workflows::stages_of(&lock(f.db()), &t).unwrap()
+    };
+    let stage_id =
+        |id: &str, name: &str| stages(id).into_iter().find(|s| s.name == name).unwrap().id;
+
+    // 按标签和优先级匹配；手动指定优先
+    let plain = new_ticket("普通", &[], None);
+    let hot = new_ticket("核心改动", &["core"], None);
+    let manual = new_ticket("手动", &["core"], Some(&general.id));
+    assert_eq!(plain.workflow_id.as_deref(), Some(general.id.as_str()));
+    assert_eq!(hot.workflow_id.as_deref(), Some(core.id.as_str()));
+    assert_eq!(manual.workflow_id.as_deref(), Some(general.id.as_str()));
+
+    // 预审前的环节没过不能提交预审；需求工单默认不能跳过预审
+    let e = tickets::transition(&mut lock(f.db()), &plain.id, "ai_review").unwrap_err();
+    assert!(e.to_string().contains("需求检查"), "{e}");
+    assert!(tickets::transition(&mut lock(f.db()), &plain.id, "developing").is_err());
+
+    // 改模板不影响已有工单
+    workflows::update(
+        &lock(f.db()),
+        &general.id,
+        workflows::WorkflowInput {
+            name: "通用".into(),
+            enabled: true,
+            config: Default::default(),
+        },
+    )
+    .unwrap();
+    assert_eq!(stages(&plain.id).len(), 1);
+    assert!(stages(&new_ticket("之后建的", &[], None).id).is_empty());
+
+    // 打回要写原因；打回后还能再过
+    let check = stage_id(&plain.id, "需求检查");
+    assert!(f.engine.reject_stage(&plain.id, &check, " ", None).is_err());
+    let r = f
+        .engine
+        .reject_stage(&plain.id, &check, "缺验收标准", None)
+        .unwrap();
+    assert!(r.status == "rejected" && r.current, "{r:?}");
+    f.engine.pass_stage(&plain.id, &check, "").unwrap();
+    tickets::transition(&mut lock(f.db()), &plain.id, "ai_review").unwrap();
+
+    // 并行挂点：两个评审同时轮到；所有者才能过「安全评审」
+    tickets::transition(&mut lock(f.db()), &hot.id, "ai_review").unwrap();
+    tickets::transition(&mut lock(f.db()), &hot.id, "human_review").unwrap();
+    let current: Vec<String> = stages(&hot.id)
+        .into_iter()
+        .filter(|s| s.current)
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(current, ["架构评审", "安全评审"]);
+    tidewatch_core::store::members::create(&lock(f.db()), "小王", "member").unwrap();
+    let security = stage_id(&hot.id, "安全评审");
+    let e =
+        tidewatch_core::store::with_actor("小王", || f.engine.pass_stage(&hot.id, &security, ""))
+            .unwrap_err();
+    assert!(e.to_string().contains("所有者"), "{e}");
+    f.engine.pass_stage(&hot.id, &security, "").unwrap();
+    f.engine
+        .pass_stage(&hot.id, &stage_id(&hot.id, "架构评审"), "")
+        .unwrap();
+    f.engine.finalize(&hot.id, false).unwrap();
+
+    // 命令门禁：定稿后自动执行，退出码 0 通过，非 0 没通过并留下输出
+    f.wait_for("命令门禁跑完", || {
+        stages(&hot.id).iter().all(|s| {
+            s.gate != "before_develop" || matches!(s.status.as_str(), "passed" | "rejected")
+        })
+    });
+    let st = stages(&hot.id);
+    assert_eq!(st[2].status, "passed", "{:?}", st[2]);
+    assert_eq!(st[3].status, "rejected", "{:?}", st[3]);
+    assert!(st[3]
+        .output
+        .as_deref()
+        .unwrap_or("")
+        .contains("lint-broken"));
+    let e = tickets::transition(&mut lock(f.db()), &hot.id, "developing").unwrap_err();
+    assert!(e.to_string().contains("代码规范"), "{e}");
+    f.engine
+        .pass_stage(
+            &hot.id,
+            &stage_id(&hot.id, "代码规范"),
+            "人工确认可以先开发",
+        )
+        .unwrap();
+    let t = f.ticket(&hot.id);
+    workflows::check_gate(&lock(f.db()), &t, "before_develop").unwrap();
+
+    // AI 环节：草稿时自动跑，没有阻塞问题自动通过；策略允许跳过预审
+    let quick = new_ticket("快修", &["hotfix"], None);
+    assert_eq!(quick.workflow_id.as_deref(), Some(hotfix.id.as_str()));
+    f.wait_for("AI 环节跑完", || {
+        stages(&quick.id)
+            .first()
+            .is_some_and(|s| matches!(s.status.as_str(), "passed" | "rejected"))
+    });
+    let st = &stages(&quick.id)[0];
+    assert_eq!(st.status, "passed", "{st:?}");
+    assert!(st.run_id.is_some());
+    tickets::transition(&mut lock(f.db()), &quick.id, "developing").unwrap();
+    let kinds: Vec<String> = tickets::timeline(&lock(f.db()), &quick.id)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
+    assert!(
+        kinds.contains(&"stage_started".to_string())
+            && kinds.contains(&"stage_finished".to_string())
+    );
 }

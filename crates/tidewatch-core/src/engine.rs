@@ -574,6 +574,7 @@ impl Engine {
                 "这个子任务还在和别的 Agent 对比：先「采用这个结果」，再合并。",
             ));
         }
+        workflows::check_gate(&lock(&self.inner.db), &ticket, "before_merge")?;
         let branch = task
             .branch
             .clone()
@@ -1012,8 +1013,9 @@ fn plan_run(
 ) -> Result<RunPlan> {
     let project = projects::get(conn, &task.project_id)?;
     let st = settings::get(conn)?;
+    let eff = crate::store::workflows::effective(conn, ticket)?;
     let agent = first([&task.agent, &ticket.default_agent, &project.default_agent])
-        .unwrap_or(st.default_agent.clone());
+        .unwrap_or(eff.default_agent.clone());
     let kind = AgentKind::parse(&agent)?;
     let provider = match first([&task.provider_id]) {
         Some(id) => {
@@ -1037,7 +1039,7 @@ fn plan_run(
     let model = first([&opts.runtime.model, &task.model])
         .or_else(|| provider.as_ref().and_then(|p| p.default_model.clone()));
     let reasoning_effort = opts.runtime.effort_or(kind, &task.reasoning_effort)?;
-    let permission = first([&task.permission_profile]).unwrap_or(st.default_permission.clone());
+    let permission = first([&task.permission_profile]).unwrap_or(eff.default_permission.clone());
     PermissionMode::parse(&permission)?;
 
     let resume = if opts.fresh_session {
@@ -1461,6 +1463,7 @@ impl Inner {
 
     fn schedule_loop(self: Arc<Self>) {
         while !self.shutdown.load(Ordering::SeqCst) {
+            self.kick_all_stages();
             if let Err(e) = self.dispatch() {
                 eprintln!("调度失败：{e}");
             }
@@ -1782,7 +1785,13 @@ impl Inner {
         }
         if (task_status == "review" || (auto_fix.is_some() && !fixing))
             && !self.has_followups(&run.id)
-            && settings::get(&lock(&self.db)).is_ok_and(|s| s.auto_cross_review)
+            && {
+                let conn = lock(&self.db);
+                tasks::get(&conn, &task_id)
+                    .and_then(|t| crate::store::tickets::get(&conn, &t.ticket_id))
+                    .and_then(|t| crate::store::workflows::effective(&conn, &t))
+                    .is_ok_and(|e| e.auto_cross_review)
+            }
         {
             if let Err(e) = self.start_code_review(&task_id, &Default::default()) {
                 self.log(

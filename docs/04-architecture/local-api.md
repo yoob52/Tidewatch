@@ -42,6 +42,11 @@
 | `POST /tickets/{id}/comments` | member | 评论 |
 | `POST /tickets/{id}/assign` | member | 指派（`member_id` 为空是取消指派） |
 | `POST /tickets/{id}/stages/{stage_id}/pass` | member | 通过一个自定义环节（可带 `note`） |
+| `POST /tickets/{id}/stages/{stage_id}/reject` | member | 打回环节（`reason` 必填，`to` 可选：draft / human_review / developing） |
+| `POST /tickets/{id}/stages/{stage_id}/run` | member | 执行或重跑轮到的 AI 环节 / 命令门禁 |
+| `POST /tickets/{id}/workflow` | member | 给工单换工作流模板（`workflow_id` 为空重新按规则匹配） |
+| `GET /workflows`、`GET /workflows/presets` | viewer | 工作流模板 / 内置预设 |
+| `POST /workflows`、`POST /workflows/{id}`、`POST /workflows/{id}/delete` | owner | 新建、修改、删除工作流模板 |
 | `POST /tickets/{id}/review` | member | 发起 AI 预审 |
 | `POST /tickets/{id}/start` | member | 开始开发 |
 | `GET /tasks/{id}`、`GET /tasks/{id}/diff` | 任意 | 子任务及其运行、Diff |
@@ -63,6 +68,8 @@
 | `tw_task_delegate` | 运行 | 把一件只读的事委派给另一个 Agent，在调用方的 worktree 里只读运行 |
 | `tw_task_status`、`tw_task_wait` | 运行 | 查询 / 等待委派出去的运行 |
 | `tw_ticket_list`、`tw_ticket_create` | 成员 | 列出、新建工单 |
+| `tw_workflow_list`、`tw_ticket_stages` | 成员 | 工作流模板；工单的快照、生效策略和环节状态 |
+| `tw_stage_pass`、`tw_stage_reject`、`tw_stage_run`、`tw_ticket_set_workflow` | 成员（可写） | 通过 / 打回 / 执行环节，给工单换模板 |
 
 - **运行令牌**：每轮运行开始时生成，经环境变量 `TIDEWATCH_RUN_TOKEN` 和 Agent 的 MCP 配置交给那一轮的 Agent，运行结束即失效；只能读写它自己那张工单。
 - **委派的限制**：只读；用调用方的 worktree，不建分支、不提交；最多套两层；一个调用方同时最多 4 个；不占普通并发名额；停掉调用方会连带停掉它委派出去的运行。
