@@ -157,30 +157,15 @@ CREATE TABLE provider (
 CREATE TABLE attachment (
   id TEXT PRIMARY KEY, ticket_id TEXT, file_name TEXT, path TEXT, mime TEXT, description TEXT, created_at TEXT
 );
--- 【建议】Agent 管理（见 03-agent/agent-management.md）
-CREATE TABLE agent_instance (
-  id TEXT PRIMARY KEY, name TEXT,
-  agent_kind TEXT,                -- claude-code / codex
-  binary_path TEXT, config_dir TEXT,
-  launch_args_json TEXT, extra_env_json TEXT,
-  enabled INTEGER, status_json TEXT, capabilities_json TEXT
-);
-CREATE TABLE project_agent_instance (project_id TEXT, agent_instance_id TEXT, enabled INTEGER,
-  PRIMARY KEY (project_id, agent_instance_id));
--- run 增加：agent_instance_id、agent_finished_at（与 finished_at 区分收尾耗时）、checkpoint_before_ref、checkpoint_after_ref
+-- Agent 管理（见 03-agent/agent-management.md）
+-- 早期设计的 agent_instance / project_agent_instance / runtime_request 三张表一直没有用上，
+-- 已在 0011_schema_hygiene.sql 删除；Agent 按种类（agent_kind）配置，能力见设置里的能力矩阵。
 CREATE TABLE run_attempt (
   id TEXT PRIMARY KEY, run_id TEXT, ordinal INTEGER,
   reason TEXT,                    -- initial / steering_restart / retry / recovery
   agent_session_id TEXT, agent_turn_ref TEXT,   -- Agent 原生 ID 只作引用
   transport TEXT,                 -- headless_cli / interactive
   status TEXT, started_at TEXT, finished_at TEXT, raw_log_path TEXT
-);
-CREATE TABLE runtime_request (
-  id TEXT PRIMARY KEY, run_id TEXT, attempt_id TEXT, node_ref TEXT,
-  kind TEXT,                      -- command_approval / file_change_approval / user_input
-  agent_request_ref TEXT, payload_json TEXT,
-  status TEXT,                    -- pending / resolved / declined / expired / not_resumable
-  response_json TEXT, created_at TEXT, resolved_at TEXT
 );
 CREATE TABLE context_handoff (
   id TEXT PRIMARY KEY, task_id TEXT, target_run_id TEXT,
@@ -207,8 +192,16 @@ CREATE VIRTUAL TABLE ticket_fts USING fts5(title, content, ticket_id UNINDEXED);
 
 ## 说明
 
-- `run_event` 可能很大：保留最近 N 个工单的事件明细，较早的只保留原始日志文件。
+- `run_event` 可能很大：事件在内存里缓冲，满 32 条或 100 ms 批量写入一次；原始日志文件按 设置 › 备份与导出 里的保留天数（`log_retention_days`，默认 30，0 为永久）清理，运行记录和用量统计不受影响。
 - 数据库迁移使用版本化 SQL 脚本。
 - 实际落地的结构以 `crates/tidewatch-core/migrations/` 为准。M1 的 `0002_m1.sql` 在上面的基础上加了：`ticket.cancelled_from`（取消前的状态，用于恢复）、`task.merged_commit`、`run.number`（子任务内第几次运行）、`run.queued_at`、`run.permission`、`run.resume_session_id`、`run.error`、`run.diff_stat_json`（合并后 worktree 已清理，Diff 统计从这里读）。
 - 预留 `owner` / `assignee` 字段的扩展位，未来多人时添加。
 - M4 的 `0006_m4.sql` 加了：`member`（成员与令牌哈希）、`ticket.assignee_id`、`timeline_event.actor`、`delegation`（Agent 委派出去的运行）、`question`（Agent 提给人的问题）、`sync_source` / `ticket_source`（外部同步来源，以及工单对应的外部条目和待处理的「源已变更」）、`workflow` / `ticket_stage`（自定义工作流与已通过的环节）、`task.compare_of`（多 Agent 对比的候选指向原子任务）。
+- `0007_run_options.sql`：`run.reasoning_effort`、`run.ticket_project_dir`（这次运行用的工单级项目子目录）。
+- `0008_task_guard.sql`：子任务级的预算 / Token / 卡住分钟数覆盖（`task.budget_usd_override` 等），`run.ignore_deps`（无视依赖强行开跑）。
+- `0009_task_effort.sql`：`task.reasoning_effort`（子任务默认推理强度）。
+- `0010_workflow_profiles.sql`：`ticket.workflow_id` 与 `ticket.workflow_snapshot_json`（工单创建时拍下的模板快照）；`ticket_stage.status`（`pending` / `running` / `passed` / `rejected`）、`run_id`、`output`。详见 [工作流 §7](../02-workflow/workflow.md#7-自定义工作流流程模板)。
+- `0011_schema_hygiene.sql`：数据库整理，旧库升级时自动执行——
+  - 删掉从未使用的 `agent_instance`、`project_agent_instance`、`runtime_request`；
+  - 清掉历史遗留的孤儿行（`run_event`、`test_report`、`run_attempt`、`task_dependency`、`artifact`、`ticket_project`、`ticket_stage`、`ticket_source` 里指向已删除父记录的行），把指向不存在成员的 `ticket.assignee_id` 置空；
+  - 加 `AFTER DELETE` 触发器做级联：删 Run 连带删事件、测试报告、尝试记录；删子任务连带删依赖关系和产物；删工单连带删项目绑定、环节记录、外部来源；删项目 / 同步来源时删掉对应的工单绑定；删成员时把分配给他的工单改成未分配。以后再删父记录不会留下孤儿。

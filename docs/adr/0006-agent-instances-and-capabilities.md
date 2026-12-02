@@ -17,3 +17,7 @@
 - 数据模型新增 `agent_instance`、`run_attempt`、`runtime_request`、`context_handoff`、`command_receipt`、`pending_effect`。
 - 适配器接口变大，但新增 Agent 只需实现能力内的部分。
 - 交互通道的协议细节待验证（[Q16](../06-roadmap/open-questions.md)）。
+
+## 后续
+
+`agent_instance`、`runtime_request` 等表最终没有用上，已在迁移 `0011_schema_hygiene.sql` 删除；Agent 按种类配置，能力以设置里的能力矩阵展示。见 [Agent 管理 · 当前实现](../03-agent/agent-management.md#当前实现v01x)。
