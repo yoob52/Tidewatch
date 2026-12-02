@@ -65,7 +65,8 @@ export function useData(): AppData {
 const onAnyChange = (ev: EngineEvent) => ev.type === 'changed';
 // 不带工单 / 子任务 / 运行的「有变化」是全局变化（比如本地 REST 改了设置或项目）
 const onGlobalChange = (ev: EngineEvent) => ev.type === 'changed' && !ev.ticket_id && !ev.task_id && !ev.run_id;
-const never = () => false;
+// 运行结束的通知事件；委派这类只发 changed 的运行靠下面的「进行中→结束」检测兜底
+const RUN_CONCLUDED = new Set(['run_finished', 'review_finished', 'code_review_finished', 'proposal_ready']);
 
 export function DataProvider({ children }: { children: ReactNode }) {
   const live = useLoad(async () => {
@@ -76,8 +77,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
     const [projects, providers, settings] = await Promise.all([api.projectList(), api.providerList(), api.settingsGet()]);
     return { projects, providers, settings };
   }, [], onGlobalChange);
-  // 统计不跟事件走：由下面的「运行结束」检测、页面打开和显式 reload 触发
-  const stats = useLoad(() => api.statsGet(), [], never);
+  const lastStats = useRef(0);
+  const onRunConcluded = useCallback((ev: EngineEvent) => {
+    if (!RUN_CONCLUDED.has(ev.type)) return false;
+    lastStats.current = Date.now();
+    return true;
+  }, []);
+  const stats = useLoad(() => api.statsGet(), [], onRunConcluded);
 
   const reloadLive = live.reload;
   const reloadConfig = config.reload;
@@ -85,14 +91,17 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const reload = useCallback(async () => {
     await Promise.all([reloadLive(), reloadConfig(), reloadStats()]);
   }, [reloadLive, reloadConfig, reloadStats]);
-  // 任何一轮运行（含预审、拆分这类不发 run_finished 的工单级运行）从进行中变成结束就重算统计
+  // 运行从进行中变成结束、且刚才没有因结束事件重算过时，再算一次
   const activeRuns = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!live.data) return;
     const now = new Set(live.data.runs.filter((r) => runActive(r.status)).map((r) => r.id));
     const ended = [...activeRuns.current].some((id) => !now.has(id));
     activeRuns.current = now;
-    if (ended) void reloadStats();
+    if (ended && Date.now() - lastStats.current > 2000) {
+      lastStats.current = Date.now();
+      void reloadStats();
+    }
   }, [live.data, reloadStats]);
   const statsValue = useMemo(() => (stats.data ? { stats: stats.data, reloadStats } : null), [stats.data, reloadStats]);
 
