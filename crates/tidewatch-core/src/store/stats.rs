@@ -66,7 +66,7 @@ pub struct Stats {
 }
 
 pub fn compute(conn: &Connection) -> Result<Stats> {
-    compute_at(conn, chrono::Utc::now().date_naive())
+    compute_at(conn, chrono::Local::now().date_naive())
 }
 
 /// `today`：以哪一天为"本周"（测试里固定日期）。
@@ -153,7 +153,8 @@ pub fn compute_at(conn: &Connection, today: chrono::NaiveDate) -> Result<Stats> 
         s.cache_tokens += a.cache_tokens;
     }
     let mut st = conn.prepare(
-        "SELECT substr(started_at, 1, 10), COUNT(*), COALESCE(SUM(cost_usd), 0.0),
+        // 按本机时区分天：界面上的「今日」是本地日期，存的时间是 UTC
+        "SELECT date(started_at, 'localtime'), COUNT(*), COALESCE(SUM(cost_usd), 0.0),
                 COALESCE(SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) + COALESCE(cache_tokens, 0)), 0)
          FROM run WHERE started_at IS NOT NULL GROUP BY 1 ORDER BY 1 DESC LIMIT 30",
     )?;
@@ -187,7 +188,7 @@ mod tests {
         conn.execute_batch(
             "INSERT INTO run (id, agent, status, started_at, input_tokens, output_tokens, cache_tokens)
              VALUES ('r1', 'codex', 'succeeded', '2026-01-02T03:04:05Z', 5000, 800, 95000),
-                    ('r2', 'codex', 'failed', '2026-01-02T05:00:00Z', 100, 10, NULL);",
+                    ('r2', 'codex', 'failed', '2026-01-02T03:04:05Z', 100, 10, NULL);",
         )
         .unwrap();
         let s = compute(&conn).unwrap();

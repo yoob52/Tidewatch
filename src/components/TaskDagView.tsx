@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, effectiveGuard, type Task, type TaskInput, type TicketDetail } from '../lib/api';
 import { useData } from '../lib/data';
 import { tr } from '../lib/i18n';
@@ -79,12 +79,24 @@ export function TaskDagView({
 
   const [draft, setDraft] = useState<TaskInput | null>(null);
   const [saving, setSaving] = useState(false);
+  // 用户改过还没保存时，后台事件刷新 updated_at 不能覆盖表单；只有换了选中的任务或保存之后才重新取值
+  const dirty = useRef(false);
+  const draftFor = useRef<string | null>(null);
+  const editDraft = (next: TaskInput) => {
+    dirty.current = true;
+    setDraft(next);
+  };
 
   useEffect(() => {
     if (!selected) {
       setDraft(null);
+      draftFor.current = null;
+      dirty.current = false;
       return;
     }
+    if (draftFor.current === selected.id && dirty.current) return;
+    draftFor.current = selected.id;
+    dirty.current = false;
     setDraft({
       ticket_id: selected.ticket_id,
       kind: selected.kind,
@@ -216,7 +228,10 @@ export function TaskDagView({
     setSaving(true);
     const updated = await ui.attempt(api.taskUpdate(selected.id, draft), tr('已保存任务配置'));
     setSaving(false);
-    if (updated) await reload();
+    if (updated) {
+      dirty.current = false;
+      await reload();
+    }
   };
 
   const forceStart = async (task: Task) => {
@@ -379,7 +394,7 @@ export function TaskDagView({
                 className="input"
                 disabled={isBusy}
                 value={draft.title}
-                onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+                onChange={(e) => editDraft({ ...draft, title: e.target.value })}
               />
             </div>
 
@@ -411,7 +426,7 @@ export function TaskDagView({
                   className="input"
                   disabled={isBusy}
                   value={draft.agent ?? ''}
-                  onChange={(e) => setDraft({ ...draft, agent: e.target.value || null })}
+                  onChange={(e) => editDraft({ ...draft, agent: e.target.value || null })}
                 >
                   <option value="">{tr('跟随默认')}</option>
                   {Object.entries(AGENTS).map(([k, v]) => (
@@ -427,7 +442,7 @@ export function TaskDagView({
                   className="input"
                   disabled={isBusy}
                   value={draft.provider_id ?? ''}
-                  onChange={(e) => setDraft({ ...draft, provider_id: e.target.value || null })}
+                  onChange={(e) => editDraft({ ...draft, provider_id: e.target.value || null })}
                 >
                   <option value="">{tr('跟随默认')}</option>
                   {providers.map((p) => (
@@ -447,7 +462,7 @@ export function TaskDagView({
                   disabled={isBusy}
                   placeholder={tr('跟随 Provider 默认')}
                   value={draft.model ?? ''}
-                  onChange={(e) => setDraft({ ...draft, model: e.target.value || null })}
+                  onChange={(e) => editDraft({ ...draft, model: e.target.value || null })}
                 />
               </div>
               <div className="field-grp">
@@ -456,7 +471,7 @@ export function TaskDagView({
                   className="input"
                   disabled={isBusy || !draftEffort.length}
                   value={draft.reasoning_effort && draftEffort.includes(draft.reasoning_effort) ? draft.reasoning_effort : ''}
-                  onChange={(e) => setDraft({ ...draft, reasoning_effort: e.target.value || null })}
+                  onChange={(e) => editDraft({ ...draft, reasoning_effort: e.target.value || null })}
                 >
                   <option value="">{draftEffort.length ? tr('跟随 Agent 默认') : tr('此 Agent 不支持单独设置思考程度')}</option>
                   {draftEffort.map((level) => (
@@ -472,7 +487,7 @@ export function TaskDagView({
                   className="input"
                   disabled={isBusy}
                   value={draft.permission_profile ?? ''}
-                  onChange={(e) => setDraft({ ...draft, permission_profile: e.target.value || null })}
+                  onChange={(e) => editDraft({ ...draft, permission_profile: e.target.value || null })}
                 >
                   <option value="">{tr('跟随全局默认')}</option>
                   {PERMISSIONS.map((p) => (
@@ -496,7 +511,7 @@ export function TaskDagView({
                   placeholder={settings.budget_usd_per_run > 0 ? `$${settings.budget_usd_per_run}` : tr('跟随全局')}
                   value={draft.budget_usd_override ?? ''}
                   onChange={(e) =>
-                    setDraft({
+                    editDraft({
                       ...draft,
                       budget_usd_override: e.target.value === '' ? null : Number(e.target.value),
                     })
@@ -514,7 +529,7 @@ export function TaskDagView({
                   placeholder={settings.stuck_minutes > 0 ? `${settings.stuck_minutes}m` : tr('跟随全局')}
                   value={draft.stuck_minutes_override ?? ''}
                   onChange={(e) =>
-                    setDraft({
+                    editDraft({
                       ...draft,
                       stuck_minutes_override: e.target.value === '' ? null : Number(e.target.value),
                     })

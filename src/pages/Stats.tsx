@@ -1,9 +1,14 @@
+import { useEffect } from 'react';
 import { tr } from '../lib/i18n';
-import { useData } from '../lib/data';
+import { useConfig, useStats } from '../lib/data';
 import { AgentTag, Empty, fmtCost, fmtDur, fmtTok } from '../lib/ui';
 
 export function StatsPage() {
-  const { stats, providers } = useData();
+  const { stats, reloadStats } = useStats();
+  const { providers } = useConfig();
+  useEffect(() => {
+    void reloadStats();
+  }, [reloadStats]);
   if (!stats.runs_total && !stats.tickets_total)
     return (
       <div className="page">

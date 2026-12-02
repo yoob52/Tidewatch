@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Icon } from './lib/Icon';
 import type { IconName } from './lib/icons';
 import { api, type ApiStatus, type Detection, type SystemInfo, type TicketSummary } from './lib/api';
@@ -7,7 +7,8 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { lang, tr } from './lib/i18n';
 import { DataProvider, useData } from './lib/data';
 import { UpdateButton } from './lib/UpdateButton';
-import { STAGE_NAME, UiProvider, fmtCost, fmtDur, go, runActive, runSeconds, runTitle, switchLang, useNow, useUi } from './lib/ui';
+import { ErrorBoundary } from './lib/ErrorBoundary';
+import { STAGE_NAME, UiProvider, fmtCost, fmtDur, go, localDay, runActive, runSeconds, runTitle, switchLang, useNow, useUi } from './lib/ui';
 import { OverviewPage } from './pages/Overview';
 import { ReviewStagePage, DagStagePage, AcceptStagePage } from './pages/StageViews';
 import { BoardPage } from './pages/Board';
@@ -184,6 +185,8 @@ function Palette({ tickets, onClose }: { tickets: TicketSummary[]; onClose: () =
   );
 }
 
+const DETECT_COOLDOWN_MS = 60_000;
+
 function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setTheme: (t: Theme) => void }) {
   const { tickets, runs, projects, providers, settings, stats } = useData();
   const { activeTicket, setActiveTicketKey } = useActiveTicket();
@@ -192,21 +195,24 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
   const [sys, setSys] = useState<SystemInfo | null>(null);
   const [narrow, setNarrow] = useState(() => localStorage.getItem('tw-explorer') === 'off');
   const [palette, setPalette] = useState(false);
-  // 启动、打开设置页和窗口重新获得焦点时都重新检测：用户可能刚装完 Agent。离开设置页不用再测
+  // 启动、打开设置页和窗口重新获得焦点时都重新检测：用户可能刚装完 Agent。离开设置页不用再测。
+  // 每次检测要起好几个 CLI 查版本，切窗口很频繁，焦点触发的检测 60 秒内最多一次
   const onSettings = route.page === 'settings';
-  useEffect(() => {
-    const detect = () => {
-      void api.detectAgents().then(setAgents, () => setAgents([]));
-      void api.apiStatus().then(setApiStatus, () => setApiStatus(null));
-    };
-    window.addEventListener('focus', detect);
-    return () => window.removeEventListener('focus', detect);
+  const lastDetect = useRef(0);
+  const detect = useCallback(() => {
+    lastDetect.current = Date.now();
+    void api.detectAgents().then(setAgents, () => setAgents([]));
+    void api.apiStatus().then(setApiStatus, () => setApiStatus(null));
   }, []);
   useEffect(() => {
-    if (onSettings || agents.length === 0) {
-      void api.detectAgents().then(setAgents, () => setAgents([]));
-      void api.apiStatus().then(setApiStatus, () => setApiStatus(null));
-    }
+    const onFocus = () => {
+      if (Date.now() - lastDetect.current >= DETECT_COOLDOWN_MS) detect();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [detect]);
+  useEffect(() => {
+    if (onSettings || agents.length === 0) detect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onSettings]);
   useEffect(() => {
@@ -248,7 +254,7 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
   const queued = live.length - running;
   const now = useNow(running > 0);
   const mine = tickets.filter((x) => MINE_STAGES.includes(x.status)).length;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDay();
   const todayCost = stats.days.find((d) => d.day === today)?.cost_usd ?? 0;
   const limit = Math.max(1, settings.max_concurrency);
   const ratio = Math.min(100, Math.round((running / limit) * 100));
@@ -555,7 +561,7 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
             </a>
           </header>
           <main className="view" id="view">
-            {view}
+            <ErrorBoundary resetKey={`${page}/${a ?? ''}/${b ?? ''}`}>{view}</ErrorBoundary>
           </main>
         </div>
       </div>
