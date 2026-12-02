@@ -15,16 +15,89 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0009_task_effort.sql"),
 ];
 
-/// 多线程共用的连接：调度线程、运行线程和界面命令都经它读写。
-pub type Db = std::sync::Arc<std::sync::Mutex<Connection>>;
+/// 多线程共用的数据库：一个写连接（所有写和需要读到自己刚写内容的地方用 [`lock`]），
+/// 加一组只读连接（[`read`]），让界面查询在 WAL 下和写并发，不用排队等写锁。
+pub type Db = std::sync::Arc<Pool>;
 
-pub fn shared(conn: Connection) -> Db {
-    std::sync::Arc::new(std::sync::Mutex::new(conn))
+/// 空闲时最多留几个只读连接。
+const MAX_IDLE_READERS: usize = 4;
+
+pub struct Pool {
+    writer: std::sync::Mutex<Connection>,
+    /// 数据库文件路径；内存库为 `None`，读也走写连接。
+    path: Option<std::path::PathBuf>,
+    readers: std::sync::Mutex<Vec<Connection>>,
 }
 
-/// 取锁；持锁线程 panic 过也继续用（SQLite 事务自身保证一致性）。
+pub fn shared(conn: Connection) -> Db {
+    let path = conn
+        .path()
+        .filter(|p| !p.is_empty())
+        .map(std::path::PathBuf::from);
+    std::sync::Arc::new(Pool {
+        writer: std::sync::Mutex::new(conn),
+        path,
+        readers: std::sync::Mutex::new(Vec::new()),
+    })
+}
+
+/// 取写连接；持锁线程 panic 过也继续用（SQLite 事务自身保证一致性）。
 pub fn lock(db: &Db) -> std::sync::MutexGuard<'_, Connection> {
-    db.lock().unwrap_or_else(|e| e.into_inner())
+    db.writer.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 取一个只读连接（看到的是最近一次提交的数据）。内存库或打不开只读连接时退回写连接。
+pub fn read(db: &Db) -> Reader<'_> {
+    let Some(path) = &db.path else {
+        return Reader::Writer(lock(db));
+    };
+    let idle = db.readers.lock().unwrap_or_else(|e| e.into_inner()).pop();
+    match idle.map_or_else(|| open_reader(path), Ok) {
+        Ok(conn) => Reader::Pooled(db, Some(conn)),
+        Err(e) => {
+            eprintln!("打开只读数据库连接失败，改用写连接：{e}");
+            Reader::Writer(lock(db))
+        }
+    }
+}
+
+fn open_reader(path: &Path) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.pragma_update(None, "query_only", "ON")?;
+    Ok(conn)
+}
+
+/// [`read`] 取到的连接，丢弃时放回池里。
+pub enum Reader<'a> {
+    Pooled(&'a Pool, Option<Connection>),
+    Writer(std::sync::MutexGuard<'a, Connection>),
+}
+
+impl std::ops::Deref for Reader<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        match self {
+            Reader::Pooled(_, conn) => conn.as_ref().expect("只读连接已归还"),
+            Reader::Writer(guard) => guard,
+        }
+    }
+}
+
+impl Drop for Reader<'_> {
+    fn drop(&mut self) {
+        if let Reader::Pooled(pool, conn) = self {
+            if let Some(conn) = conn.take() {
+                if !conn.is_autocommit() {
+                    return;
+                }
+                let mut idle = pool.readers.lock().unwrap_or_else(|e| e.into_inner());
+                if idle.len() < MAX_IDLE_READERS {
+                    idle.push(conn);
+                }
+            }
+        }
+    }
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -87,6 +160,46 @@ mod tests {
             )
             .unwrap();
         assert_eq!(id, "t1");
+    }
+
+    #[test]
+    fn readers_see_committed_writes_and_cannot_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = shared(open(&dir.path().join("t.db")).unwrap());
+        lock(&db)
+            .execute(
+                "INSERT INTO setting (key, value_json) VALUES ('k', '1')",
+                [],
+            )
+            .unwrap();
+        {
+            let r = read(&db);
+            assert!(matches!(r, Reader::Pooled(..)));
+            let v: String = r
+                .query_row("SELECT value_json FROM setting WHERE key = 'k'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(v, "1");
+            assert!(r.execute("DELETE FROM setting", []).is_err());
+            // 读连接开着时写连接照样能写
+            lock(&db)
+                .execute("UPDATE setting SET value_json = '2' WHERE key = 'k'", [])
+                .unwrap();
+        }
+        assert_eq!(db.readers.lock().unwrap().len(), 1);
+        let v: String = read(&db)
+            .query_row("SELECT value_json FROM setting WHERE key = 'k'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(v, "2");
+    }
+
+    #[test]
+    fn in_memory_reads_use_the_writer() {
+        let db = shared(open_in_memory().unwrap());
+        assert!(matches!(read(&db), Reader::Writer(_)));
     }
 
     #[test]

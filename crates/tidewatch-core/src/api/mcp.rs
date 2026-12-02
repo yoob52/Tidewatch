@@ -1,7 +1,7 @@
 //! MCP（Streamable HTTP，无会话、无推送）：一次 POST 一个 JSON-RPC 请求或一批。
 //! 运行令牌的调用方只能碰它所在的工单；成员令牌按角色。
 use super::{ApiError, ApiResult, Caller};
-use crate::db::lock;
+use crate::db::read;
 use crate::engine::{DelegateInput, Engine};
 use crate::store::runs::Run;
 use crate::store::{projects, questions, tasks, tickets};
@@ -208,7 +208,7 @@ fn run_json(run: &Run) -> Value {
 }
 
 pub(super) fn ticket_json(engine: &Engine, id: &str) -> ApiResult<Value> {
-    let conn = lock(engine.db());
+    let conn = read(engine.db());
     let t = tickets::get(&conn, id)?;
     let version = match &t.finalized_version_id {
         Some(v) => Some(tickets::prd_version(&conn, v)?),
@@ -315,7 +315,7 @@ fn call(engine: &Arc<Engine>, caller: &Caller, name: &str, args: &Value) -> ApiR
             }
         }
         ("tw_ticket_list", Caller::Member(_)) => {
-            let list = tickets::list(&lock(engine.db()), arg(args, "query"))?;
+            let list = tickets::list(&read(engine.db()), arg(args, "query"))?;
             Ok(json!(list
                 .iter()
                 .map(|t| json!({ "id": t.id, "key": t.key, "title": t.title, "type": t.kind,

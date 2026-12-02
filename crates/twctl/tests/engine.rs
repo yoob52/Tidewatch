@@ -642,7 +642,7 @@ fn rejection_sends_the_note_back_to_the_same_session() {
     // Bug 在开发中改了正文（比如换了截图）：续接的会话要拿到现行版本
     std::thread::sleep(std::time::Duration::from_millis(5));
     {
-        let mut conn = f.engine.db().lock().unwrap();
+        let mut conn = db::lock(f.engine.db());
         tidewatch_core::store::tickets::save_prd(
             &mut conn,
             &ticket,
