@@ -1058,15 +1058,14 @@ pub fn recover_running(conn: &Connection) -> Result<usize> {
     )?)
 }
 
-/// AI 环节输出的结论：最后一行单独写的 `VERDICT: PASS` / `VERDICT: BLOCK`。
+/// AI 环节输出的结论：最后一个非空行写的 `VERDICT: PASS` / `VERDICT: BLOCK`。
 pub fn verdict(output: &str) -> Option<bool> {
-    output.lines().rev().find_map(|l| {
-        match l.trim().trim_matches(|c| c == '`' || c == '*').trim() {
-            "VERDICT: PASS" => Some(true),
-            "VERDICT: BLOCK" => Some(false),
-            _ => None,
-        }
-    })
+    let last = output.lines().rev().find(|l| !l.trim().is_empty())?;
+    match last.trim().trim_matches(|c| c == '`' || c == '*').trim() {
+        "VERDICT: PASS" => Some(true),
+        "VERDICT: BLOCK" => Some(false),
+        _ => None,
+    }
 }
 
 /// 现在轮到、由引擎执行的环节（AI / 命令，还没开始执行的）。

@@ -3015,4 +3015,5 @@ fn stage_verdict_reads_the_last_verdict_line() {
         None
     );
     assert_eq!(workflows::verdict(""), None);
+    assert_eq!(workflows::verdict("VERDICT: PASS\n补充一句说明"), None);
 }
