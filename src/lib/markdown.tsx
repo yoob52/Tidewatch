@@ -128,6 +128,12 @@ function renderLines(lines: Line[], images?: ImageActions): ReactNode[] {
   let table: Line[] = [];
   let quote: Line[] = [];
   let code: { lang: string; lines: string[]; mark: Mark; key: string } | null = null;
+  let delCode: { lang: string; lines: string[]; key: string } | null = null;
+  const pushDelCode = () => {
+    if (!delCode) return;
+    out.push(<CodeBlock key={delCode.key} code={delCode.lines.join('\n')} lang={delCode.lang} className="del" />);
+    delCode = null;
+  };
   const flushList = () => {
     if (!list) return;
     const key = `l${out.length}`;
@@ -189,6 +195,14 @@ function renderLines(lines: Line[], images?: ImageActions): ReactNode[] {
 
   for (const { text: l, mark, key } of lines) {
     const fence = FENCE_RE.exec(l);
+    if (delCode) {
+      if (mark === 'del') {
+        if (fence && !fence[1]) pushDelCode();
+        else delCode.lines.push(l);
+        continue;
+      }
+      pushDelCode();
+    }
     if (code) {
       // 代码块按整块标：块里有增删就整块标成改过
       if (mark === 'del') {
@@ -205,8 +219,12 @@ function renderLines(lines: Line[], images?: ImageActions): ReactNode[] {
       continue;
     }
     if (fence) {
-      if (mark === 'del') continue;
       flush();
+      if (mark === 'del') {
+        // 整块删掉的代码按原样显示成删除，别当 Markdown 解析
+        delCode = { lang: fence[1], lines: [], key };
+        continue;
+      }
       code = { lang: fence[1], lines: [], mark, key };
       continue;
     }
@@ -249,7 +267,8 @@ function renderLines(lines: Line[], images?: ImageActions): ReactNode[] {
       let value: number | undefined;
       if (ordered) {
         const own = parseInt(item[1], 10) || 1;
-        if (mark === 'del') value = own;
+        // 删掉的步骤显示它在上一版所处的位置，不推进当前版的序号
+        if (mark === 'del') value = list.next ?? own;
         else {
           value = list.next ?? own;
           list.next = value + 1;
@@ -273,6 +292,7 @@ function renderLines(lines: Line[], images?: ImageActions): ReactNode[] {
       else out.push(<h4 key={key} className={mark}>{body}</h4>);
     } else if (l.trim()) out.push(<p key={key} className={mark}>{inline(l, 0)}</p>);
   }
+  pushDelCode();
   if (code) {
     const c = code as { lang: string; lines: string[]; mark: Mark; key: string };
     out.push(<CodeBlock key={c.key} code={c.lines.join('\n')} lang={c.lang} className={c.mark} />);

@@ -36,4 +36,15 @@ describe('Md diff rendering', () => {
       '<ol><li value="1"><span>a</span></li><li value="2" class="del"><span>b</span></li><li value="2"><span>c</span></li></ol>',
     );
   });
+
+  it('shows a deleted code block literally instead of parsing it as Markdown', () => {
+    expect(html('x', 'x\n> ```sh\n> # comment\n> ```')).toContain('<pre class="plain boxed hl del" data-lang="sh">');
+    expect(html('x', 'x\n```\n# not a heading\n```')).toContain('<pre class="plain boxed del"># not a heading</pre>');
+  });
+
+  it('numbers a deleted step by its former position', () => {
+    expect(html('1. a\n1. c', '1. a\n1. b\n1. c')).toBe(
+      '<ol><li value="1"><span>a</span></li><li value="2" class="del"><span>b</span></li><li value="2"><span>c</span></li></ol>',
+    );
+  });
 });
