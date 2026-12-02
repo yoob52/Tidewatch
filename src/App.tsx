@@ -510,7 +510,11 @@ function Shell({ route, theme, setTheme }: { route: Route; theme: Theme; setThem
                   aria-label={tr('当前工单')}
                   value={activeTicket?.key ?? ''}
                   onChange={(e) => {
-                    if (e.target.value) setActiveTicketKey(e.target.value);
+                    const key = e.target.value;
+                    if (!key) return;
+                    setActiveTicketKey(key);
+                    // 带工单号的阶段链接跟着换，免得复制出去的地址还指着上一个工单
+                    if (isStagePage(route.page) && route.a) window.location.hash = `#/${route.page}/${encodeURIComponent(key)}`;
                   }}
                 >
                   {byRecent.map((x) => (
