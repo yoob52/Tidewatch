@@ -110,6 +110,10 @@ fn command(seg: &Segment) -> Option<(&str, &[String])> {
             !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_')
         });
         if let Some(wr) = wrapper.filter(|_| w.starts_with('-') && w.len() > 1) {
+            // command -v / -V 只是查找可执行文件，不运行它
+            if wr == "command" && matches!(w.as_str(), "-v" | "-V") {
+                return None;
+            }
             let takes_value = match wr {
                 "env" => matches!(w.as_str(), "-u" | "--unset" | "-c" | "--chdir"),
                 "xargs" => matches!(
@@ -165,6 +169,23 @@ fn is_shell(seg: &Segment) -> bool {
 fn short_flag(args: &[String], letter: char) -> bool {
     args.iter()
         .any(|a| a.starts_with('-') && !a.starts_with("--") && a[1..].contains(letter))
+}
+
+/// git clean 的短选项；`-e` 后面跟着排除模式。
+fn clean_flag(args: &[String], letter: char) -> bool {
+    short_flag_before_value(args, letter, &['e'])
+}
+
+/// 和 [`short_flag`] 一样，但遇到带值的短选项（如 `git clean -e<pattern>`）就不再往后看，值里的字母不算选项。
+fn short_flag_before_value(args: &[String], letter: char, with_value: &[char]) -> bool {
+    args.iter()
+        .filter(|a| a.starts_with('-') && !a.starts_with("--"))
+        .any(|a| {
+            a[1..]
+                .chars()
+                .take_while(|c| !with_value.contains(c))
+                .any(|c| c == letter)
+        })
 }
 
 fn has_arg(args: &[String], arg: &str) -> bool {
@@ -284,12 +305,12 @@ fn git_danger(args: &[String]) -> Option<&'static str> {
             },
         ),
         "reset" if has_arg(rest, "--hard") => Some("丢弃未提交的改动（git reset --hard）"),
-        "clean" if short_flag(rest, 'n') || has_arg(rest, "--dry-run") => None,
+        "clean" if clean_flag(rest, 'n') || has_arg(rest, "--dry-run") => None,
         "clean"
             if has_arg(rest, "--force")
-                || short_flag(rest, 'f')
-                || short_flag(rest, 'd')
-                || short_flag(rest, 'x') =>
+                || clean_flag(rest, 'f')
+                || clean_flag(rest, 'd')
+                || clean_flag(rest, 'x') =>
         {
             Some("删除未跟踪的文件（git clean）")
         }
@@ -378,6 +399,8 @@ mod tests {
             "env -u HOME git push origin main",
             "xargs -n 1 rm -rf",
             "git clean -fd",
+            "git clean -fd -enode_modules",
+            "git clean -fenode_modules",
         ] {
             assert!(danger(c).is_some(), "应当标出：{c}");
         }
@@ -409,6 +432,7 @@ mod tests {
             "git clean -nfd",
             "git clean --dry-run -d",
             "env -i ls",
+            "command -v mkfs.ext4",
         ] {
             assert_eq!(danger(c), None, "不该标出：{c}");
         }
