@@ -151,12 +151,13 @@ fn plan_ticket_run_with(
 ) -> Result<TicketPlan> {
     let project = ticket_project(conn, ticket)?;
     let st = settings::get(conn)?;
+    let eff = workflows::effective(conn, ticket)?;
     let agent = first([
         &options.agent,
         &ticket.default_agent,
         &project.default_agent,
     ])
-    .unwrap_or(st.default_agent.clone());
+    .unwrap_or(eff.default_agent.clone());
     let kind = AgentKind::parse(&agent)?;
     let provider_id = first([
         &options.provider_id,
@@ -175,7 +176,7 @@ fn plan_ticket_run_with(
         model: provider.and_then(|p| p.default_model),
         reasoning_effort: None,
         resume: None,
-        permission: ticket_run_permission(&st.default_permission),
+        permission: ticket_run_permission(&eff.default_permission),
     })
 }
 
@@ -673,7 +674,7 @@ impl Engine {
                 "split_applied",
                 json!({ "tasks": created.iter().map(|t| &t.id).collect::<Vec<_>>() }),
             )?;
-            let auto = settings::get(&conn)?.auto_develop;
+            let auto = workflows::effective(&conn, &ticket)?.auto_develop;
             (ticket, created, auto)
         };
         self.inner.changed(Some(ticket.id.clone()), None, None);
@@ -791,7 +792,8 @@ impl Engine {
                 "impact_applied",
                 json!({ "rework": rework.iter().map(|(t, _)| &t.id).collect::<Vec<_>>(), "new_tasks": follow_ups.len() }),
             )?;
-            (ticket, settings::get(&conn)?.auto_develop)
+            let auto = workflows::effective(&conn, &ticket)?.auto_develop;
+            (ticket, auto)
         };
         self.inner.changed(Some(ticket.id.clone()), None, None);
         if auto {
@@ -858,7 +860,7 @@ impl Engine {
                     "还没有子任务。先确认拆分建议，或手动添加子任务。",
                 ));
             }
-            let default_permission = settings::get(&conn)?.default_permission;
+            let default_permission = workflows::effective(&conn, &ticket)?.default_permission;
             let mut startable: Vec<String> = vec![];
             let mut waiting = 0;
             let mut deferred = false;
@@ -903,34 +905,55 @@ impl Engine {
         Ok(started)
     }
 
-    /// 通过一个自定义环节。完成前的最后一个环节通过后，子任务都已合并的工单自动完成。
+    /// 通过一个环节。完成前的最后一个环节通过后，子任务都已合并的工单自动完成。
     pub fn pass_stage(
         &self,
         ticket_id: &str,
         stage_id: &str,
         note: &str,
     ) -> Result<workflows::StageState> {
-        let (ticket, state) = {
+        let state = {
             let mut conn = lock(&self.inner.db);
             let state = workflows::pass(&conn, ticket_id, stage_id, note)?;
-            let ticket = tickets::get(&conn, ticket_id)?;
-            let all = tasks::list_for_ticket(&conn, &ticket.id)?;
-            let merged = !all.is_empty()
-                && all
-                    .iter()
-                    .all(|t| matches!(t.status.as_str(), "merged" | "cancelled"))
-                && all.iter().any(|t| t.status == "merged");
-            if state.gate == "done"
-                && ticket.status == "acceptance"
-                && merged
-                && workflows::can_auto_done(&conn, &ticket)?
-            {
-                tickets::transition(&mut conn, &ticket.id, "done")?;
+            if state.gate == "before_done" {
+                maybe_auto_done(&mut conn, ticket_id)?;
             }
-            (ticket, state)
+            state
         };
-        self.inner.changed(Some(ticket.id), None, None);
+        self.inner.changed(Some(ticket_id.to_string()), None, None);
+        self.inner.kick_stages(ticket_id);
         Ok(state)
+    }
+
+    /// 打回一个环节：工单退到 `to`（不填按环节配置），后面的环节要重新过。
+    pub fn reject_stage(
+        &self,
+        ticket_id: &str,
+        stage_id: &str,
+        reason: &str,
+        to: Option<&str>,
+    ) -> Result<workflows::StageState> {
+        let state = workflows::reject(&mut lock(&self.inner.db), ticket_id, stage_id, reason, to)?;
+        self.inner.changed(Some(ticket_id.to_string()), None, None);
+        self.inner.kick_stages(ticket_id);
+        Ok(state)
+    }
+
+    /// 执行一个轮到的 AI 环节或命令门禁（手动重跑也走这里）。
+    pub fn run_stage(&self, ticket_id: &str, stage_id: &str) -> Result<workflows::StageState> {
+        self.inner.start_stage(ticket_id, stage_id)
+    }
+
+    /// 手动给工单换工作流模板；`None` 重新按规则匹配。
+    pub fn set_ticket_workflow(
+        &self,
+        ticket_id: &str,
+        workflow_id: Option<&str>,
+    ) -> Result<Ticket> {
+        let t = workflows::set_ticket_workflow(&lock(&self.inner.db), ticket_id, workflow_id)?;
+        self.inner.changed(Some(t.id.clone()), None, None);
+        self.inner.kick_stages(ticket_id);
+        Ok(t)
     }
 
     /// 发起变更：定稿后的工单回到人工审核。`stop_running` 为真时停掉正在跑的子任务，否则让它们跑完。
@@ -1386,6 +1409,13 @@ impl Inner {
                     blockers,
                     error: review.error,
                 })
+            } else if run.purpose == "stage" {
+                finish_agent_stage(&mut conn, &run.id, output)?;
+                Ok(EngineEvent::Changed {
+                    ticket_id: Some(ticket.id),
+                    task_id: None,
+                    run_id: Some(run.id.clone()),
+                })
             } else {
                 let p: Option<Proposal> = reviews::finish_proposal(&conn, &run.id, output)?;
                 let error = p.as_ref().and_then(|p| p.error.clone());
@@ -1408,6 +1438,318 @@ impl Inner {
         match res {
             Ok(ev) => self.emit(ev),
             Err(e) => eprintln!("写回工单级运行的结果失败：{e}"),
+        }
+    }
+}
+
+const STAGE_VERDICT: &str = "\n\n## 输出要求\n先列出发现的问题（没有就写“无”），最后单独一行写结论：没有阻塞问题写 `VERDICT: PASS`，有阻塞问题写 `VERDICT: BLOCK`。";
+const STAGE_OUTPUT_LIMIT: usize = 4000;
+
+/// 输出只留最后一段。
+fn clip(s: &str) -> String {
+    let n = s.chars().count();
+    if n <= STAGE_OUTPUT_LIMIT {
+        return s.to_string();
+    }
+    format!(
+        "…{}",
+        s.chars().skip(n - STAGE_OUTPUT_LIMIT).collect::<String>()
+    )
+}
+
+/// 子任务都合并了、完成前的环节都通过了，且策略允许自动完成：工单完成。
+fn maybe_auto_done(conn: &mut rusqlite::Connection, ticket_id: &str) -> Result<()> {
+    let ticket = tickets::get(conn, ticket_id)?;
+    let all = tasks::list_for_ticket(conn, &ticket.id)?;
+    let merged = !all.is_empty()
+        && all
+            .iter()
+            .all(|t| matches!(t.status.as_str(), "merged" | "cancelled"))
+        && all.iter().any(|t| t.status == "merged");
+    if ticket.status == "acceptance" && merged && workflows::can_auto_done(conn, &ticket)? {
+        tickets::transition(conn, &ticket.id, "done")?;
+    }
+    Ok(())
+}
+
+/// 正在执行的环节记录：`(工单 id, 环节 id, run_id)`。工单期间被打回、记录被清掉时为 None。
+fn running_stage(
+    conn: &rusqlite::Connection,
+    sql_where: &str,
+    params: &[&dyn rusqlite::ToSql],
+) -> Result<Option<(String, String, Option<String>)>> {
+    use rusqlite::OptionalExtension;
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT ticket_id, stage_id, run_id FROM ticket_stage WHERE status = 'running' AND {sql_where}"
+            ),
+            params,
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?)
+}
+
+/// 记下自动环节的结果。通过后看看能不能自动完成。
+fn conclude_stage(
+    conn: &mut rusqlite::Connection,
+    ticket_id: &str,
+    stage_id: &str,
+    status: &str,
+    output: &str,
+    run_id: Option<&str>,
+) -> Result<()> {
+    let ticket = tickets::get(conn, ticket_id)?;
+    let def = workflows::stage_def(conn, &ticket, stage_id)?;
+    let note = match status {
+        "passed" => "自动通过",
+        "rejected" => "自动执行没有通过",
+        _ => "等待人工确认",
+    };
+    workflows::record(
+        conn,
+        ticket_id,
+        stage_id,
+        status,
+        Some(note),
+        Some(&clip(output)),
+        run_id,
+    )?;
+    add_timeline(
+        conn,
+        ticket_id,
+        "stage_finished",
+        json!({ "stage": def.name, "gate": def.gate, "kind": def.kind(), "status": status, "run_id": run_id }),
+    )?;
+    if status == "passed" && def.gate == "before_done" {
+        maybe_auto_done(conn, ticket_id)?;
+    }
+    Ok(())
+}
+
+/// AI 环节的运行结束：没有阻塞问题且允许自动通过就通过；有阻塞问题记为没通过；否则等人确认。
+fn finish_agent_stage(
+    conn: &mut rusqlite::Connection,
+    run_id: &str,
+    output: std::result::Result<&str, &str>,
+) -> Result<()> {
+    let Some((ticket_id, stage_id, _)) = running_stage(conn, "run_id = ?1", &[&run_id])? else {
+        return Ok(());
+    };
+    let ticket = tickets::get(conn, &ticket_id)?;
+    let def = workflows::stage_def(conn, &ticket, &stage_id)?;
+    let (status, text) = match output {
+        Ok(text) => match workflows::verdict(text) {
+            Some(false) => ("rejected", text),
+            Some(true) if def.auto_pass => ("passed", text),
+            _ => ("pending", text),
+        },
+        Err(e) => ("rejected", e),
+    };
+    conclude_stage(conn, &ticket_id, &stage_id, status, text, Some(run_id))
+}
+
+impl Inner {
+    /// 开始执行一个轮到的 AI / 命令环节。
+    fn start_stage(
+        self: &Arc<Self>,
+        ticket_id: &str,
+        stage_id: &str,
+    ) -> Result<workflows::StageState> {
+        {
+            let mut conn = lock(&self.db);
+            let ticket = tickets::get(&conn, ticket_id)?;
+            let state = workflows::stages_of(&conn, &ticket)?
+                .into_iter()
+                .find(|s| s.id == stage_id)
+                .ok_or_else(|| Error::NotFound("这张工单没有这个环节。".into()))?;
+            if state.kind == "human" {
+                return Err(Error::invalid("人工闸口要人来通过或打回。"));
+            }
+            if state.status == "running" {
+                return Err(Error::invalid(format!("环节「{}」正在执行。", state.name)));
+            }
+            if !state.current {
+                return Err(Error::invalid(format!("还没轮到环节「{}」。", state.name)));
+            }
+            let def = workflows::stage_def(&conn, &ticket, stage_id)?;
+            if def.kind() == "command" {
+                let project = ticket_project(&conn, &ticket)?;
+                let attempt = format!("{}{}", workflows::COMMAND_ATTEMPT, crate::util::new_id());
+                workflows::record(
+                    &conn,
+                    &ticket.id,
+                    stage_id,
+                    "running",
+                    None,
+                    None,
+                    Some(&attempt),
+                )?;
+                add_timeline(
+                    &conn,
+                    &ticket.id,
+                    "stage_started",
+                    json!({ "stage": def.name, "gate": def.gate, "kind": "command", "command": def.command }),
+                )?;
+                drop(conn);
+                let inner = self.clone();
+                let (tid, sid) = (ticket.id.clone(), stage_id.to_string());
+                let log = self
+                    .cfg
+                    .data_dir
+                    .join("logs")
+                    .join(format!("stage-{}-{}.log", ticket.id, stage_id));
+                let timeout = match def.timeout_secs {
+                    0 => CHECK_TIMEOUT,
+                    s => Duration::from_secs(s),
+                };
+                std::thread::spawn(move || {
+                    let cancel = AtomicBool::new(false);
+                    let res = run_shell(
+                        &def.command,
+                        Path::new(&project.local_path),
+                        &log,
+                        &cancel,
+                        timeout,
+                    );
+                    let (status, output) = match res {
+                        Ok(r) if r.exit_code == Some(0) => ("passed", r.tail),
+                        Ok(r) => (
+                            "rejected",
+                            format!(
+                                "退出码 {:?}{}\n{}",
+                                r.exit_code,
+                                if r.timed_out { "（超时）" } else { "" },
+                                r.tail
+                            ),
+                        ),
+                        Err(e) => ("rejected", e.to_string()),
+                    };
+                    inner.finish_command_stage(&tid, &sid, &attempt, status, &output);
+                });
+            } else {
+                let options = TicketRunOptions {
+                    agent: def.agent.clone().filter(|a| !a.is_empty()),
+                    provider_id: def.provider_id.clone().filter(|p| !p.is_empty()),
+                    ..Default::default()
+                };
+                let mut plan = configure_ticket_run(&conn, &ticket, "stage", &options)?;
+                if let Some(m) = def.model.clone().filter(|m| !m.is_empty()) {
+                    plan.model = Some(m);
+                }
+                let prd = tickets::current_prd(&conn, &ticket.id)?
+                    .map(|v| v.content_md)
+                    .unwrap_or_default();
+                let criteria: Vec<String> = ticket
+                    .acceptance_criteria
+                    .iter()
+                    .map(|c| format!("- {c}"))
+                    .collect();
+                let prompt = format!(
+                    "# 工作流环节：{}\n\n{}\n\n## 工单 {}：{}\n\n{}\n\n## 验收标准\n{}{STAGE_VERDICT}",
+                    def.name,
+                    def.prompt.replace("{{ticket}}", &ticket.key),
+                    ticket.key,
+                    ticket.title,
+                    prd,
+                    criteria.join("\n")
+                );
+                let tx = conn.transaction()?;
+                let run = enqueue_ticket_run(&tx, &ticket, &plan, "stage", &prompt)?;
+                workflows::record(
+                    &tx,
+                    &ticket.id,
+                    stage_id,
+                    "running",
+                    None,
+                    None,
+                    Some(&run.id),
+                )?;
+                add_timeline(
+                    &tx,
+                    &ticket.id,
+                    "stage_started",
+                    json!({ "stage": def.name, "gate": def.gate, "kind": "agent", "run_id": run.id }),
+                )?;
+                tx.commit()?;
+                drop(conn);
+                self.wake();
+            }
+        }
+        self.changed(Some(ticket_id.to_string()), None, None);
+        let conn = lock(&self.db);
+        let ticket = tickets::get(&conn, ticket_id)?;
+        workflows::stages_of(&conn, &ticket)?
+            .into_iter()
+            .find(|s| s.id == stage_id)
+            .ok_or_else(|| Error::NotFound("这张工单没有这个环节。".into()))
+    }
+
+    fn finish_command_stage(
+        self: &Arc<Self>,
+        ticket_id: &str,
+        stage_id: &str,
+        attempt: &str,
+        status: &str,
+        output: &str,
+    ) {
+        let res = (|| -> Result<()> {
+            let mut conn = lock(&self.db);
+            if running_stage(
+                &conn,
+                "ticket_id = ?1 AND stage_id = ?2 AND run_id = ?3",
+                &[&ticket_id, &stage_id, &attempt],
+            )?
+            .is_none()
+            {
+                return Ok(());
+            }
+            conclude_stage(&mut conn, ticket_id, stage_id, status, output, None)
+        })();
+        if let Err(e) = res {
+            eprintln!("写回命令门禁的结果失败：{e}");
+        }
+        self.changed(Some(ticket_id.to_string()), None, None);
+        self.kick_stages(ticket_id);
+    }
+
+    /// 自动开始这张工单上轮到的 AI / 命令环节（没执行过的；没通过或等确认的要手动重跑）。
+    pub(super) fn kick_stages(self: &Arc<Self>, ticket_id: &str) {
+        let stages = {
+            let conn = lock(&self.db);
+            tickets::get(&conn, ticket_id).and_then(|t| workflows::runnable(&conn, &t))
+        };
+        for s in stages.unwrap_or_default() {
+            if let Err(e) = self.start_stage(ticket_id, &s.id) {
+                eprintln!("自动执行环节「{}」失败：{e}", s.name);
+            }
+        }
+    }
+
+    /// 调度循环里扫一遍：工单走到挂点后，上面的 AI / 命令环节自动开始。
+    pub(super) fn kick_all_stages(self: &Arc<Self>) {
+        if self.hold.load(Ordering::SeqCst) {
+            return;
+        }
+        let ids: Vec<String> = {
+            let conn = lock(&self.db);
+            let ids = conn
+                .prepare(
+                    "SELECT id FROM ticket WHERE status NOT IN ('done', 'cancelled')
+                     AND (workflow_snapshot_json LIKE '%\"kind\":\"agent\"%'
+                          OR workflow_snapshot_json LIKE '%\"kind\":\"command\"%')",
+                )
+                .and_then(|mut st| {
+                    st.query_map([], |r| r.get::<_, String>(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                });
+            match ids {
+                Ok(v) => v,
+                Err(_) => return,
+            }
+        };
+        for id in ids {
+            self.kick_stages(&id);
         }
     }
 }

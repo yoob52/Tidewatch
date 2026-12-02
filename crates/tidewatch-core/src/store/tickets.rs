@@ -46,6 +46,9 @@ pub struct Ticket {
     /// 负责人（成员 id）。
     #[serde(default)]
     pub assignee_id: Option<String>,
+    /// 建单时固化的工作流模板；环节和策略按当时的快照走。
+    #[serde(default)]
+    pub workflow_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub projects: Vec<TicketProject>,
@@ -69,6 +72,8 @@ pub struct TicketInput {
     pub source_kind: Option<String>,
     pub default_agent: Option<String>,
     pub default_provider_id: Option<String>,
+    /// 手动指定的工作流模板；不填按项目 / 类型 / 标签自动匹配。
+    pub workflow_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94,7 +99,7 @@ pub struct TimelineEvent {
     pub actor: Option<String>,
 }
 
-const COLS: &str = "id, key, title, type, status, priority, labels_json, due_date, source_kind, current_version_id, finalized_version_id, acceptance_criteria_json, bug_info_json, default_agent, default_provider_id, cancelled_from, created_at, updated_at, change_from_version_id, change_reason, assignee_id";
+const COLS: &str = "id, key, title, type, status, priority, labels_json, due_date, source_kind, current_version_id, finalized_version_id, acceptance_criteria_json, bug_info_json, default_agent, default_provider_id, cancelled_from, created_at, updated_at, change_from_version_id, change_reason, assignee_id, workflow_id";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Ticket> {
     Ok(Ticket {
@@ -125,6 +130,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Ticket> {
         change_from_version_id: r.get(18)?,
         change_reason: r.get(19)?,
         assignee_id: r.get(20)?,
+        workflow_id: r.get(21)?,
         projects: vec![],
     })
 }
@@ -294,6 +300,7 @@ pub fn create(conn: &mut Connection, input: TicketInput) -> Result<Ticket> {
         ],
     )?;
     set_projects(&tx, &id, &input.projects)?;
+    super::workflows::assign(&tx, &id, input.workflow_id.as_deref())?;
     let origin = if source == "manual" { "edit" } else { "import" };
     insert_version(&tx, &id, &input.content_md, origin, None)?;
     index(&tx, &id, &c.title, &input.content_md)?;
@@ -472,7 +479,24 @@ pub fn transition(conn: &mut Connection, id: &str, to: &str) -> Result<Ticket> {
         return Ok(t);
     }
     let id = t.id.as_str();
-    workflow::check_ticket_transition(&t.kind, &t.status, to, t.cancelled_from.as_deref())?;
+    // 工作流允许跳过预审时，任何类型都能从草稿直接开始开发
+    let fast = t.status == "draft"
+        && to == "developing"
+        && super::workflows::effective(conn, &t)?.skip_review;
+    if !fast {
+        workflow::check_ticket_transition(&t.kind, &t.status, to, t.cancelled_from.as_deref())?;
+        if t.status == "draft" && to == "developing" {
+            return Err(Error::invalid(
+                "这张工单的工作流不允许跳过预审，要先预审、定稿。",
+            ));
+        }
+    }
+    if t.status == "draft" && matches!(to, "ai_review" | "developing") {
+        super::workflows::check_gate(conn, &t, "before_review")?;
+    }
+    if t.status == "finalized" && to == "developing" {
+        super::workflows::check_gate(conn, &t, "before_develop")?;
+    }
     if to == "acceptance" || to == "done" {
         let statuses = task_statuses(conn, id)?;
         let refs = statuses.iter().map(String::as_str);

@@ -13,6 +13,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0007_run_options.sql"),
     include_str!("../migrations/0008_task_guard.sql"),
     include_str!("../migrations/0009_task_effort.sql"),
+    include_str!("../migrations/0010_workflow_profiles.sql"),
 ];
 
 /// 多线程共用的数据库：一个写连接（所有写和需要读到自己刚写内容的地方用 [`lock`]），

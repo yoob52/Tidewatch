@@ -6,7 +6,7 @@ use crate::db::{lock, read};
 use crate::engine::{Engine, RejectInput, StartOptions};
 use crate::store::members::{self, Member};
 use crate::store::tickets::{self, Ticket, TicketInput, TicketProject};
-use crate::store::{projects, questions, runs, tasks, with_actor, workflows};
+use crate::store::{projects, questions, runs, tasks, with_member, workflows};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -124,9 +124,10 @@ pub(super) fn create_ticket(engine: &Engine, m: &Member, body: &Value) -> ApiRes
         content_md: text(body, "content_md").unwrap_or_default().to_string(),
         projects: bound,
         source_kind: Some("api".into()),
+        workflow_id: text(body, "workflow_id").map(String::from),
         ..Default::default()
     };
-    let t = with_actor(&m.name, || tickets::create(&mut conn, input))?;
+    let t = with_member(&m.name, &m.role, || tickets::create(&mut conn, input))?;
     drop(conn);
     engine.ticket_changed(&t.id);
     Ok(t)
@@ -164,7 +165,7 @@ pub(super) fn handle(
     let seg: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     let ok = |v: Value| Ok((200, v));
     // 这次请求里写下的时间线事件都记在这个成员名下
-    with_actor(&m.name, || match (method, seg.as_slice()) {
+    with_member(&m.name, &m.role, || match (method, seg.as_slice()) {
         ("GET", ["me"]) => ok(json!({ "id": m.id, "name": m.name, "role": m.role })),
         ("GET", ["members"]) => {
             // 普通成员只看得到名字（指派要用）；令牌末位和最近访问时间只给 owner
@@ -215,6 +216,8 @@ pub(super) fn handle(
                 .and_then(|a| members::get(&conn, a).ok())
                 .map(|x| x.name));
             v["stages"] = json!(workflows::stages_of(&conn, &t)?);
+            v["workflow"] = json!(workflows::snapshot_of(&conn, &t)?);
+            v["strategy"] = json!(workflows::effective(&conn, &t)?);
             v["timeline"] = json!(tickets::timeline(&conn, &t.id)?);
             v["runs"] = json!(runs::list_for_ticket(&conn, &t.id)?
                 .iter()
@@ -242,6 +245,54 @@ pub(super) fn handle(
             let id = tickets::get(&lock(engine.db()), id)?.id;
             let note = text(&body, "note").unwrap_or_default();
             ok(json!(engine.pass_stage(&id, stage, note)?))
+        }
+        ("POST", ["tickets", id, "stages", stage, "reject"]) => {
+            writer(m)?;
+            let id = tickets::get(&lock(engine.db()), id)?.id;
+            let reason = text(&body, "reason").unwrap_or_default();
+            ok(json!(engine.reject_stage(
+                &id,
+                stage,
+                reason,
+                text(&body, "to")
+            )?))
+        }
+        ("POST", ["tickets", id, "stages", stage, "run"]) => {
+            writer(m)?;
+            let id = tickets::get(&lock(engine.db()), id)?.id;
+            ok(json!(engine.run_stage(&id, stage)?))
+        }
+        // 给工单换工作流模板；workflow_id 为空重新按规则匹配
+        ("POST", ["tickets", id, "workflow"]) => {
+            writer(m)?;
+            let id = tickets::get(&lock(engine.db()), id)?.id;
+            let t = engine.set_ticket_workflow(&id, text(&body, "workflow_id"))?;
+            ok(json!({ "id": t.id, "workflow_id": t.workflow_id }))
+        }
+        ("GET", ["workflows"]) => ok(json!(workflows::list(&read(engine.db()))?)),
+        ("GET", ["workflows", "presets"]) => ok(json!(workflows::presets())),
+        ("POST", ["workflows"]) => {
+            if !m.is_owner() {
+                return Err(ApiError::forbidden());
+            }
+            let input: workflows::WorkflowInput = serde_json::from_value(body)
+                .map_err(|e| ApiError::new(400, format!("工作流参数无效：{e}")))?;
+            Ok((201, json!(workflows::create(&lock(engine.db()), input)?)))
+        }
+        ("POST", ["workflows", id]) => {
+            if !m.is_owner() {
+                return Err(ApiError::forbidden());
+            }
+            let input: workflows::WorkflowInput = serde_json::from_value(body)
+                .map_err(|e| ApiError::new(400, format!("工作流参数无效：{e}")))?;
+            ok(json!(workflows::update(&lock(engine.db()), id, input)?))
+        }
+        ("POST", ["workflows", id, "delete"]) => {
+            if !m.is_owner() {
+                return Err(ApiError::forbidden());
+            }
+            workflows::delete(&lock(engine.db()), id)?;
+            ok(json!({ "ok": true }))
         }
         ("POST", ["tickets", id, "review"]) => {
             writer(m)?;

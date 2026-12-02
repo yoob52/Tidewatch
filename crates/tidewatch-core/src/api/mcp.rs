@@ -165,8 +165,60 @@ fn tools(caller: &Caller) -> Vec<Value> {
                     "type": { "type": "string", "description": "feature_backend | feature_frontend | feature_mixed | bug | chore，默认 chore" },
                     "content_md": { "type": "string", "description": "PRD 正文（Markdown）" },
                     "project_id": { "type": "string", "description": "可选：绑定的项目 id" },
+                    "workflow_id": { "type": "string", "description": "可选：指定工作流模板；不填按项目 / 类型 / 标签自动匹配" },
                 }),
                 &["title"],
+            ),
+            tool(
+                "tw_workflow_list",
+                "列出工作流模板：匹配规则、策略和各挂点上的环节。",
+                json!({}),
+                &[],
+            ),
+            tool(
+                "tw_ticket_stages",
+                "读取工单固化的工作流快照、生效的策略和各环节的状态。",
+                json!({ "ticket": { "type": "string", "description": "工单编号（如 TW-12）或 id" } }),
+                &["ticket"],
+            ),
+            tool(
+                "tw_stage_pass",
+                "通过工单上现在轮到的环节。",
+                json!({
+                    "ticket": { "type": "string", "description": "工单编号（如 TW-12）或 id" },
+                    "stage_id": { "type": "string" },
+                    "note": { "type": "string", "description": "可选：备注" },
+                }),
+                &["ticket", "stage_id"],
+            ),
+            tool(
+                "tw_stage_reject",
+                "打回工单上现在轮到的环节：写明原因，工单退回返工。",
+                json!({
+                    "ticket": { "type": "string", "description": "工单编号（如 TW-12）或 id" },
+                    "stage_id": { "type": "string" },
+                    "reason": { "type": "string" },
+                    "to": { "type": "string", "description": "可选：退回到 draft | human_review | developing，不填按环节配置" },
+                }),
+                &["ticket", "stage_id", "reason"],
+            ),
+            tool(
+                "tw_stage_run",
+                "执行（或重跑）工单上现在轮到的 AI 环节或命令门禁。",
+                json!({
+                    "ticket": { "type": "string", "description": "工单编号（如 TW-12）或 id" },
+                    "stage_id": { "type": "string" },
+                }),
+                &["ticket", "stage_id"],
+            ),
+            tool(
+                "tw_ticket_set_workflow",
+                "给工单换工作流模板；不填 workflow_id 重新按规则匹配。已完成 / 已取消的工单不能换。",
+                json!({
+                    "ticket": { "type": "string", "description": "工单编号（如 TW-12）或 id" },
+                    "workflow_id": { "type": "string" },
+                }),
+                &["ticket"],
             ),
         ]);
     }
@@ -328,6 +380,48 @@ fn call(engine: &Arc<Engine>, caller: &Caller, name: &str, args: &Value) -> ApiR
             }
             let t = super::rest::create_ticket(engine, m, args)?;
             Ok(json!({ "id": t.id, "key": t.key, "status": t.status }))
+        }
+        ("tw_workflow_list", Caller::Member(_)) => {
+            Ok(json!(crate::store::workflows::list(&read(engine.db()))?))
+        }
+        ("tw_ticket_stages", Caller::Member(_)) => {
+            use crate::store::workflows;
+            let conn = read(engine.db());
+            let t = tickets::get(&conn, need(args, "ticket")?)?;
+            Ok(json!({
+                "workflow": workflows::snapshot_of(&conn, &t)?,
+                "strategy": workflows::effective(&conn, &t)?,
+                "stages": workflows::stages_of(&conn, &t)?,
+            }))
+        }
+        (
+            "tw_stage_pass" | "tw_stage_reject" | "tw_stage_run" | "tw_ticket_set_workflow",
+            Caller::Member(m),
+        ) => {
+            if !m.can_write() {
+                return Err(ApiError::forbidden());
+            }
+            let id = tickets::get(&read(engine.db()), need(args, "ticket")?)?.id;
+            crate::store::with_member(&m.name, &m.role, || -> ApiResult<Value> {
+                Ok(match name {
+                    "tw_stage_pass" => json!(engine.pass_stage(
+                        &id,
+                        need(args, "stage_id")?,
+                        arg(args, "note").unwrap_or_default()
+                    )?),
+                    "tw_stage_reject" => json!(engine.reject_stage(
+                        &id,
+                        need(args, "stage_id")?,
+                        need(args, "reason")?,
+                        arg(args, "to")
+                    )?),
+                    "tw_stage_run" => json!(engine.run_stage(&id, need(args, "stage_id")?)?),
+                    _ => {
+                        let t = engine.set_ticket_workflow(&id, arg(args, "workflow_id"))?;
+                        json!({ "id": t.id, "workflow_id": t.workflow_id })
+                    }
+                })
+            })
         }
         _ => Err(ApiError::new(
             404,

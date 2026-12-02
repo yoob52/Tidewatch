@@ -47,6 +47,25 @@ pub(crate) fn not_found(what: &str, id: &str) -> Error {
 thread_local! {
     /// 当前线程在替哪个成员办事（接口请求处理期间）。
     static ACTOR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// 这个成员的角色（接口按令牌认出来的，不靠名字反查）。
+    static ACTOR_ROLE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 同 [`with_actor`]，同时记下成员角色，审批环节按它判断权限。
+pub fn with_member<T>(name: &str, role: &str, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<String>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            ACTOR_ROLE.with(|a| *a.borrow_mut() = self.0.take());
+        }
+    }
+    let _reset = Reset(ACTOR_ROLE.with(|a| a.replace(Some(role.to_string()))));
+    with_actor(name, f)
+}
+
+/// 当前成员的角色；没经 [`with_member`] 设过时是 `None`。
+pub fn current_role() -> Option<String> {
+    ACTOR_ROLE.with(|a| a.borrow().clone())
 }
 
 /// 在 `f` 执行期间，这个线程写下的时间线事件都记在 `actor` 名下。
